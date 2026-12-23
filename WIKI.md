@@ -60,10 +60,12 @@ are in the [reports](docs/); limits per feature are in [docs/COMPATIBILITY.md](d
 3. On upstream Geyser, Bedrock players receive the pack the next time they join; nobody is disconnected
    and Geyser is not reloaded. When custom items, blocks or player heads change, the console asks for
    one restart because upstream Geyser registers them only at startup. A Twilight-compatible Geyser
-   fork exposing `refreshCustomContent()` is detected automatically and refreshes the runtime instead;
-   failed refreshes are logged and retain the normal restart behavior. After a successful runtime
-   refresh, connected Bedrock sessions are disconnected with a reconnect message so they rejoin with
-   the new pack and catalogs.
+   fork exposing `refreshCustomContent()` is detected automatically and refreshes the runtime instead,
+   republishing every catalog Twilight produces (custom items, blocks and block items, player heads,
+   custom entities and properties, native mob skins, custom trident projectiles, and the resource pack
+   with its sounds, textures, models and fonts); failed refreshes are logged and retain the normal
+   restart behavior. After a successful runtime refresh, connected Bedrock sessions are disconnected
+   with a reconnect message so they rejoin with the new pack and catalogs.
 
 ### A network with a proxy
 

@@ -31,7 +31,8 @@ public final class MobSkinBridge implements AutoCloseable {
     private static final int MAX_TRACKED_PER_SESSION = 4096;
     private static final int REFRESH_PER_TICK = 32;
     private final Plugin plugin;
-    private final MobSkinCatalog catalog;
+    private final Path pack;
+    private volatile MobSkinCatalog catalog;
     private final EventRegistrar registrar;
     private final Map<String,GeyserIntEntityProperty> properties=new ConcurrentHashMap<>();
     private final Map<GeyserSession,Map<Integer,Tracked>> tracked=Collections.synchronizedMap(new WeakHashMap<>());
@@ -52,11 +53,12 @@ public final class MobSkinBridge implements AutoCloseable {
         final AtomicBoolean pending=new AtomicBoolean();
         Tracked(UUID uuid,String type){this.uuid=uuid;this.type=type;}
     }
-    private MobSkinBridge(Plugin plugin,MobSkinCatalog catalog){
-        this.plugin=plugin;this.catalog=catalog;this.registrar=EventRegistrar.of(plugin);
+    private MobSkinBridge(Plugin plugin,Path pack,MobSkinCatalog catalog){
+        this.plugin=plugin;this.pack=pack;this.catalog=catalog;this.registrar=EventRegistrar.of(plugin);
         hooks.add(new Hook<>(ClientboundAddEntityPacket.class,(session,packet)->{
             String type="minecraft:"+packet.getType().name().toLowerCase(Locale.ROOT);
-            if(catalog.channels(type).isEmpty())return;
+            MobSkinCatalog currentCatalog = this.catalog;
+            if(currentCatalog.channels(type).isEmpty())return;
             Entity entity=session.getEntityCache().getEntityByJavaId(packet.getEntityId());
             if(entity==null||!entity.isValid()||entity.uuid()==null)return;
             Map<Integer,Tracked> map=entities(session);
@@ -78,8 +80,12 @@ public final class MobSkinBridge implements AutoCloseable {
 
     public Map<String, MobSkinCatalog.Mob> activeCatalog() {
         if (closed || !hooksAttached) return Map.of();
+        MobSkinCatalog current = catalog;
         Map<String, MobSkinCatalog.Mob> active = new HashMap<>();
-        for (String channel : properties.keySet()) active.put(channel, catalog.mobs().get(channel));
+        for (String channel : properties.keySet()) {
+            MobSkinCatalog.Mob mob = current.mobs().get(channel);
+            if (mob != null) active.put(channel, mob);
+        }
         return Map.copyOf(active);
     }
 
@@ -95,21 +101,24 @@ public final class MobSkinBridge implements AutoCloseable {
 
     public static MobSkinBridge start(Plugin plugin,Path pack)throws IOException{
         MobSkinCatalog catalog=MobSkinCatalog.read(pack);
-        if(catalog.isEmpty())return null;
         // Bukkit world reads here require the ordinary Paper main thread; never read another Folia region.
         if (!runtimeSupported()) {
             plugin.getLogger().warning("Native mob skins need main-thread UUID entity lookup; vanilla appearances are retained.");
             return null;
         }
-        MobSkinBridge bridge=new MobSkinBridge(plugin,catalog);
+        // Created even for an empty catalog: a runtime custom-content refresh can add rules to the pack later.
+        MobSkinBridge bridge=new MobSkinBridge(plugin,pack,catalog);
         GeyserEvents.subscribe(bridge.registrar,GeyserDefineEntityPropertiesEvent.class,event->{
-            bridge.properties.clear();
-            for(var entry:catalog.mobs().entrySet()){
-                try{
-                    GeyserIntEntityProperty property=event.registerIntegerProperty(Identifier.of(entry.getValue().bedrock()),
-                            Identifier.of(entry.getValue().property()),0,MobSkinCatalog.MAX_ID,0);
-                    bridge.properties.put(entry.getKey(),property);
-                }catch(RuntimeException failure){bridge.warn(failure);}
+            synchronized(bridge){
+                bridge.reloadCatalog();
+                bridge.properties.clear();
+                for(var entry:bridge.catalog.mobs().entrySet()){
+                    try{
+                        GeyserIntEntityProperty property=event.registerIntegerProperty(Identifier.of(entry.getValue().bedrock()),
+                                Identifier.of(entry.getValue().property()),0,MobSkinCatalog.MAX_ID,0);
+                        bridge.properties.put(entry.getKey(),property);
+                    }catch(RuntimeException failure){bridge.warn(failure);}
+                }
             }
         });
         GeyserEvents.subscribe(bridge.registrar,GeyserPostInitializeEvent.class,event->bridge.attach());
@@ -118,8 +127,15 @@ public final class MobSkinBridge implements AutoCloseable {
         // Metadata need not change when a mob crosses a biome or receives a scoreboard tag.
         // Revisit a bounded rotating slice of tracked entities on the Paper thread.
         bridge.refreshTask = Bukkit.getScheduler().runTaskTimer(plugin, bridge::refreshTracked, 1L, 1L);
-        plugin.getLogger().info("Loaded native mob skin rules for "+catalog.mobs().size()+" entity types.");
+        if(!catalog.isEmpty())plugin.getLogger().info("Loaded native mob skin rules for "+catalog.mobs().size()+" entity types.");
         return bridge;
+    }
+    private synchronized void reloadCatalog(){
+        try{
+            catalog=MobSkinCatalog.read(pack);
+        }catch(IOException|RuntimeException failure){
+            plugin.getLogger().warning("Could not re-read native mob skin rules from the Twilight pack: "+failure.getMessage());
+        }
     }
     private Map<Integer,Tracked> entities(GeyserSession session){
         synchronized(tracked){return tracked.computeIfAbsent(session,ignored->new ConcurrentHashMap<>());}
@@ -172,7 +188,12 @@ public final class MobSkinBridge implements AutoCloseable {
                     String variant=variant(bukkit),biome=biome(bukkit);
                     Map<String,Integer> selected=new TreeMap<>();
                     Set<String> tags=bukkit.getScoreboardTags();
-                    for(String channel:channels)selected.put(channel,catalog.mobs().get(channel).select(state.uuid,variant,biome,tags));
+                    MobSkinCatalog currentCatalog=this.catalog;
+                    for(String channel:channels){
+                        MobSkinCatalog.Mob mob=currentCatalog.mobs().get(channel);
+                        if(mob==null)continue;
+                        selected.put(channel,mob.select(state.uuid,variant,biome,tags));
+                    }
                     session.executeInEventLoop(()->{
                         if(closed||session.isClosed()||entities(session).get(id)!=state)return;
                         Entity current=session.getEntityCache().getEntityByJavaId(id);

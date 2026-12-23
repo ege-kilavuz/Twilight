@@ -233,6 +233,10 @@ public final class EntityModelBridge implements AutoCloseable, ModelSink {
 
     private void define(GeyserDefineEntitiesEvent event) {
         fired = true;
+        // Runtime custom-content refresh re-fires this event for a new generation. Replace the previous
+        // generation's registrations instead of keeping stale definitions/properties around.
+        definitions.clear();
+        properties.clear();
         if (late != null) {
             try {
                 catalog = late.get();

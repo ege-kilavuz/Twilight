@@ -1961,16 +1961,20 @@ public final class TwilightPlugin extends JavaPlugin {
             operationLog.info("live-pack", "Bedrock players get the new pack when they join");
         }
         int models = pendingEntityModels();
-        if (runtimeRefreshed && !nativeCatalogs && models == 0 && !deploymentResult.restartRequired()) {
+        boolean nativeCatalogsAfter = runtimeRefreshed ? pendingNativeCatalogs() : nativeCatalogs;
+        if (runtimeRefreshed && !nativeCatalogsAfter && models == 0) {
+            // Everything the deployment changed (items, blocks, skulls/player heads, entity models and
+            // properties, mob/projectile catalogs, the resource pack with its sounds, textures and fonts)
+            // was published by the runtime refresh. A deployment-level restart note is covered by it.
             restartRequest = new RestartRequest(false, false, 0);
             operationLog.info("geyser-reload", "not needed: runtime custom-content refresh completed");
             return;
         }
-        if (nativeCatalogs) operationLog.warn("native-catalog-restart", "Mob or projectile property catalog changed; a full restart is required.");
-        refreshRestartRequest(deploymentResult.restartRequired(), models > 0 || nativeCatalogs);
-        if (deploymentResult.restartRequired() || models > 0 || nativeCatalogs) {
+        if (nativeCatalogsAfter) operationLog.warn("native-catalog-restart", "Mob or projectile property catalog changed; a full restart is required.");
+        refreshRestartRequest(deploymentResult.restartRequired(), models > 0 || nativeCatalogsAfter);
+        if (deploymentResult.restartRequired() || models > 0 || nativeCatalogsAfter) {
             operationLog.warn("geyser-restart-required", deploymentResult.restartRequired() ? deploymentResult.message()
-                    : nativeCatalogs ? "Native mob or projectile catalogs changed; restart the server to register them."
+                    : nativeCatalogsAfter ? "Native mob or projectile catalogs changed; restart the server to register them."
                     : "The new pack has " + models + " entity model(s) Geyser has not registered; a restart registers them.");
             return;
         }

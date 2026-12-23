@@ -222,13 +222,18 @@ public final class GeyserDisplayBridge implements AutoCloseable {
                         + "registered without an ownership check and furniture frames, dropped 3D items and clouds stay Geyser's.");
             }
             CustomEntityDefinition custom = CustomEntityDefinition.of(ID);
-            event.register(custom);
             if (registered(EntityType.ITEM_DISPLAY) != null) {
+                if (definition == null) {
+                    logger.severe("Item-display bridge cannot start: another translator already owns item_display.");
+                    return;
+                }
                 // Runtime custom-content refresh re-fires this event against a fresh staging generation.
                 // Keep the Java entity translators that were installed at startup, but stage the custom
                 // Bedrock definition again so its properties can be registered into the new generation.
+                event.register(custom);
                 return;
             }
+            event.register(custom);
             var builder = displayBase(EntityType.ITEM_DISPLAY, (BedrockEntityDefinition) custom);
             builder.addTranslator(MetadataTypes.ITEM_STACK, (entity, data) -> entity.item(data.getValue()));
             builder.addTranslator(MetadataTypes.BYTE, (entity, data) -> entity.context(data.getValue()));

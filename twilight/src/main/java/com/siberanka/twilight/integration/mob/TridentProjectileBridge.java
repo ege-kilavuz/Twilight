@@ -32,9 +32,10 @@ public final class TridentProjectileBridge implements AutoCloseable {
     private static final String PROPERTY = "twilight:trident_variant";
     private static final String PATH = "twilight/trident-projectiles.json";
     private final Plugin plugin;
-    private final Map<String, Integer> selectors;
-    private final boolean customActors;
-    private final boolean authoritative;
+    private final Path pack;
+    private volatile Map<String, Integer> selectors;
+    private volatile boolean customActors;
+    private volatile boolean authoritative;
     private static final String YAW="twilight:flight_yaw", ELEVATION="twilight:flight_elevation";
     private record Viewer(GeyserSession session,int javaId,UUID uuid,int variant,long runtimeId) {}
     record Direction(float yaw,float elevation) {}
@@ -66,8 +67,9 @@ public final class TridentProjectileBridge implements AutoCloseable {
     private volatile boolean closed;
     private volatile boolean hookAttached;
 
-    private TridentProjectileBridge(Plugin plugin, Catalog catalog) {
+    private TridentProjectileBridge(Plugin plugin, Path pack, Catalog catalog) {
         this.plugin = plugin;
+        this.pack = pack;
         this.selectors = catalog.selectors();
         this.customActors = catalog.customActors();
         this.authoritative = catalog.authoritative();
@@ -127,45 +129,59 @@ public final class TridentProjectileBridge implements AutoCloseable {
 
     public static TridentProjectileBridge start(Plugin plugin, Path pack) throws IOException {
         Catalog catalog=readCatalog(pack);
-        var selectors=catalog.selectors();
-        if (selectors.isEmpty()) return null;
         if (!runtimeSupported()) {
             plugin.getLogger().warning("Custom trident projectiles require main-thread UUID entity lookup and carried item access.");
             return null;
         }
-        var bridge = new TridentProjectileBridge(plugin, catalog);
-        if(catalog.customActors()) {
-            GeyserEvents.subscribe(bridge.registrar,GeyserDefineEntitiesEvent.class,event -> {
-                bridge.actors.clear();
-                for(int id:new TreeSet<>(selectors.values())){
-                    try {
-                        var actor=org.geysermc.geyser.api.entity.custom.CustomEntityDefinition.of(
-                                Identifier.of("twilight:trident_projectile_"+id));
-                        event.register(actor);
-                        bridge.actors.put(id,(org.geysermc.geyser.entity.BedrockEntityDefinition)actor);
-                    } catch(RuntimeException | LinkageError failure){bridge.warn(failure);}
-                }
-                plugin.getLogger().info("Registered "+bridge.actors.size()+" custom trident projectile actors.");
-            });
-            if(catalog.authoritative()) {
-                GeyserEvents.subscribe(bridge.registrar,GeyserDefineEntityPropertiesEvent.class,event -> {
+        var bridge = new TridentProjectileBridge(plugin, pack, catalog);
+        GeyserEvents.subscribe(bridge.registrar,GeyserDefineEntitiesEvent.class,event -> {
+            bridge.reloadCatalog();
+            bridge.actors.clear();
+            if (!bridge.customActors) return;
+            for(int id:new TreeSet<>(bridge.selectors.values())){
+                try {
+                    var actor=org.geysermc.geyser.api.entity.custom.CustomEntityDefinition.of(
+                            Identifier.of("twilight:trident_projectile_"+id));
+                    event.register(actor);
+                    bridge.actors.put(id,(org.geysermc.geyser.entity.BedrockEntityDefinition)actor);
+                } catch(RuntimeException | LinkageError failure){bridge.warn(failure);}
+            }
+            if (!bridge.actors.isEmpty()) plugin.getLogger().info("Registered "+bridge.actors.size()+" custom trident projectile actors.");
+        });
+        GeyserEvents.subscribe(bridge.registrar,GeyserDefineEntityPropertiesEvent.class,event -> {
+            bridge.reloadCatalog();
+            bridge.property = null;
+            if (bridge.customActors) {
+                if (bridge.authoritative) {
                     for(int id:new TreeSet<>(bridge.actors.keySet())) {
                         Identifier actor=Identifier.of("twilight:trident_projectile_"+id);
                         event.registerFloatProperty(actor,Identifier.of(YAW),-180f,180f,0f);
                         event.registerFloatProperty(actor,Identifier.of(ELEVATION),-90f,90f,0f);
                     }
-                });
-                Bukkit.getPluginManager().registerEvents(bridge.impactListener,plugin);
-                bridge.orientationTask=Bukkit.getScheduler().runTaskTimer(plugin,bridge::tickOrientation,1L,1L);
-            }
-        } else GeyserEvents.subscribe(bridge.registrar, GeyserDefineEntityPropertiesEvent.class, event ->
+                }
+            } else {
                 bridge.property = event.registerIntegerProperty(Identifier.of("minecraft:thrown_trident"),
-                        Identifier.of(PROPERTY), 0, 256, 0));
+                        Identifier.of(PROPERTY), 0, 256, 0);
+            }
+        });
+        Bukkit.getPluginManager().registerEvents(bridge.impactListener,plugin);
+        bridge.orientationTask=Bukkit.getScheduler().runTaskTimer(plugin,bridge::tickOrientation,1L,1L);
         GeyserEvents.subscribe(bridge.registrar, GeyserPostInitializeEvent.class, event -> bridge.attach());
         GeyserEvents.subscribe(bridge.registrar, GeyserPostReloadEvent.class, event -> bridge.attach());
         bridge.attach();
-        plugin.getLogger().info("Loaded " + selectors.size() + " custom trident projectile selectors.");
+        if (!catalog.selectors().isEmpty()) plugin.getLogger().info("Loaded " + catalog.selectors().size() + " custom trident projectile selectors.");
         return bridge;
+    }
+
+    private synchronized void reloadCatalog() {
+        try {
+            Catalog next = readCatalog(pack);
+            selectors = next.selectors();
+            customActors = next.customActors();
+            authoritative = next.authoritative();
+        } catch (IOException | RuntimeException failure) {
+            plugin.getLogger().warning("Could not re-read custom trident projectile catalog from the Twilight pack: " + failure.getMessage());
+        }
     }
 
     static int select(Map<String,Integer> selectors, String model, Integer cmd) {
