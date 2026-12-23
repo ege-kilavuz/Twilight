@@ -18,6 +18,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
 
@@ -284,6 +285,82 @@ class ProxyGeyserTest {
                 .get(1).getAsJsonObject().get("bedrock_identifier").getAsString());
         assertEquals(1, platform.warns.stream().filter(line -> line.contains("restart the proxy")).count(), platform.warns.toString());
         assertTrue(core.statusText().contains("item mappings: 2 item(s) from lobby, survival; restart the proxy"), core.statusText());
+        core.disable();
+    }
+
+    @Test
+    void runtimeRefreshPublishesWithoutRestartAndReconnectsBedrockSessions() throws Exception {
+        RecordingPlatform platform = platform("refresh", "lobby", "survival", "auth");
+        Path packs = platform.dataDirectory().resolve("packs");
+        Files.createDirectories(packs);
+        Files.writeString(platform.dataDirectory().resolve("config.yml"),
+                "packs:\n  default: none\n  server:\n    lobby: lobby.zip\n    survival: survival.zip\n");
+        Files.copy(zip("lobby-src.zip", "manifest.json", "{}", ItemMappings.PACK_ENTRY,
+                mappings(legacy("minecraft:paper", 7, "twilight:minecraft_paper_7_aaaaaaaaaaaa")).toString()), packs.resolve("lobby.zip"));
+        Files.copy(zip("survival-src.zip", "manifest.json", "{}", ItemMappings.PACK_ENTRY,
+                mappings(legacy("minecraft:paper", 8, "twilight:minecraft_paper_8_cccccccccccc")).toString()), packs.resolve("survival.zip"));
+        Path geyser = root.resolve("geyser-folder");
+        Files.createDirectories(geyser.resolve("custom_mappings"));
+        FakeSessions sessions = new FakeSessions(geyser);
+        ProxyCore core = new ProxyCore(platform, this, ignored -> Sessions.Attach.attached(sessions));
+        core.enable();
+        sessions.registered = true;
+        core.beforeGeyserItems();
+
+        CompletableFuture<Void> refresh = new CompletableFuture<>();
+        sessions.refresh = Optional.of(refresh);
+        Files.copy(zip("survival-refresh.zip", "manifest.json", "{}", ItemMappings.PACK_ENTRY,
+                        mappings(legacy("minecraft:paper", 9, "twilight:minecraft_paper_9_eeeeeeeeeeee")).toString()),
+                packs.resolve("survival.zip"), java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+        assertTrue(core.reload());
+        platform.runQueued();
+
+        assertEquals(1, sessions.refreshRequests, "one refresh requested");
+        assertTrue(sessions.disconnectedReason == null, "not disconnected before publication");
+        // Geyser re-fires its item event from inside the refresh build; that must not queue another refresh.
+        core.beforeGeyserItems();
+        assertEquals(1, sessions.refreshRequests, "event callback does not recurse into refresh");
+
+        refresh.complete(null);
+        platform.runQueued();
+        assertTrue(platform.warns.stream().noneMatch(line -> line.contains("restart the proxy")), platform.warns.toString());
+        assertTrue(core.statusText().contains("runtime refreshed"), core.statusText());
+        assertTrue(sessions.disconnectedReason != null && sessions.disconnectedReason.contains("reconnect"),
+                "existing Bedrock sessions are asked to reconnect");
+        assertTrue(platform.infos.stream().anyMatch(line -> line.contains("Disconnected 1 Bedrock session")), platform.infos.toString());
+        core.disable();
+    }
+
+    @Test
+    void runtimeRefreshFailureKeepsTheRestartFallback() throws Exception {
+        RecordingPlatform platform = platform("refresh-fail", "lobby", "survival", "auth");
+        Path packs = platform.dataDirectory().resolve("packs");
+        Files.createDirectories(packs);
+        Files.writeString(platform.dataDirectory().resolve("config.yml"),
+                "packs:\n  default: none\n  server:\n    lobby: lobby.zip\n    survival: survival.zip\n");
+        Files.copy(zip("lobby-src.zip", "manifest.json", "{}", ItemMappings.PACK_ENTRY,
+                mappings(legacy("minecraft:paper", 7, "twilight:minecraft_paper_7_aaaaaaaaaaaa")).toString()), packs.resolve("lobby.zip"));
+        Files.copy(zip("survival-src.zip", "manifest.json", "{}", ItemMappings.PACK_ENTRY,
+                mappings(legacy("minecraft:paper", 8, "twilight:minecraft_paper_8_cccccccccccc")).toString()), packs.resolve("survival.zip"));
+        Path geyser = root.resolve("geyser-folder");
+        Files.createDirectories(geyser.resolve("custom_mappings"));
+        FakeSessions sessions = new FakeSessions(geyser);
+        ProxyCore core = new ProxyCore(platform, this, ignored -> Sessions.Attach.attached(sessions));
+        core.enable();
+        sessions.registered = true;
+        core.beforeGeyserItems();
+
+        sessions.refresh = Optional.of(CompletableFuture.failedFuture(new IllegalStateException("candidate rejected")));
+        Files.copy(zip("survival-refresh.zip", "manifest.json", "{}", ItemMappings.PACK_ENTRY,
+                        mappings(legacy("minecraft:paper", 9, "twilight:minecraft_paper_9_eeeeeeeeeeee")).toString()),
+                packs.resolve("survival.zip"), java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+        assertTrue(core.reload());
+        platform.runQueued();
+        platform.runQueued();
+
+        assertTrue(platform.warns.stream().anyMatch(line -> line.contains("restart the proxy")), platform.warns.toString());
+        assertTrue(platform.warns.stream().anyMatch(line -> line.contains("candidate rejected")), platform.warns.toString());
+        assertTrue(sessions.disconnectedReason == null, "failed refresh does not disconnect sessions");
         core.disable();
     }
 
@@ -591,6 +668,9 @@ class ProxyGeyserTest {
     private static final class FakeSessions implements Sessions {
         private final Path folder;
         volatile boolean registered;
+        volatile Optional<CompletableFuture<Void>> refresh = Optional.empty();
+        volatile int refreshRequests;
+        volatile String disconnectedReason;
 
         FakeSessions(Path folder) { this.folder = folder; }
 
@@ -600,6 +680,14 @@ class ProxyGeyserTest {
         @Override public void prepare(Path pack) { }
         @Override public Optional<Path> geyserFolder() { return Optional.ofNullable(folder); }
         @Override public boolean itemsRegistered() { return registered; }
+        @Override public Optional<CompletableFuture<Void>> refreshCustomContent() {
+            refreshRequests++;
+            return refresh;
+        }
+        @Override public int disconnectOnline(String reason) {
+            disconnectedReason = reason;
+            return 1;
+        }
         @Override public void close() { }
     }
 

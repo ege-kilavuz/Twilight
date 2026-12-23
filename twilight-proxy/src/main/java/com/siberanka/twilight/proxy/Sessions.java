@@ -8,6 +8,7 @@ import java.net.InetAddress;
 import java.nio.file.Path;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
 
 /** The Bedrock sessions of the proxy's Geyser, as the shared core uses them ({@link GeyserBridge}). */
 interface Sessions {
@@ -33,6 +34,16 @@ interface Sessions {
 
     /** True once Geyser has registered its custom items (it does so once, when it starts). */
     boolean itemsRegistered();
+
+    /** Requests Geyser's optional runtime custom-content refresh, or is empty when unsupported. */
+    default Optional<CompletableFuture<Void>> refreshCustomContent() {
+        return Optional.empty();
+    }
+
+    /** Disconnects current Bedrock sessions so they reconnect with the newly published generation. */
+    default int disconnectOnline(String reason) {
+        return 0;
+    }
 
     /** Removes every listener registered with Geyser. */
     void close();

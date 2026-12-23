@@ -18,6 +18,7 @@ import com.siberanka.twilight.host.SessionHosting;
 import java.net.InetAddress;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
 
 /**
  * The only class that touches Geyser's API, so twilight-proxy loads without Geyser. Packs are
@@ -139,6 +140,20 @@ final class GeyserBridge implements Sessions {
     @Override
     public boolean itemsRegistered() {
         return itemsRegistered;
+    }
+
+    @Override
+    public Optional<CompletableFuture<Void>> refreshCustomContent() {
+        return com.siberanka.twilight.geyser.RuntimeCustomContentRefresh.request(GeyserApi.api());
+    }
+
+    @Override
+    public int disconnectOnline(String reason) {
+        try {
+            return com.siberanka.twilight.geyser.RuntimeCustomContentRefresh.disconnectOnline(GeyserApi.api(), reason);
+        } catch (RuntimeException | LinkageError unavailable) {
+            return 0;
+        }
     }
 
     @Override

@@ -57,9 +57,13 @@ are in the [reports](docs/); limits per feature are in [docs/COMPATIBILITY.md](d
 1. Put `Twilight.jar` in `plugins/` next to Geyser-Spigot and start the server.
 2. Nothing has to be configured. After the server and the content plugins have loaded, Twilight
    finds their packs, builds the Bedrock pack and deploys it to Geyser.
-3. Bedrock players receive the pack the next time they join; nobody is disconnected and Geyser is not
-   reloaded. When custom items, blocks or player heads changed, the console asks for one restart,
-   because Geyser registers them only at startup.
+3. On upstream Geyser, Bedrock players receive the pack the next time they join; nobody is disconnected
+   and Geyser is not reloaded. When custom items, blocks or player heads change, the console asks for
+   one restart because upstream Geyser registers them only at startup. A Twilight-compatible Geyser
+   fork exposing `refreshCustomContent()` is detected automatically and refreshes the runtime instead;
+   failed refreshes are logged and retain the normal restart behavior. After a successful runtime
+   refresh, connected Bedrock sessions are disconnected with a reconnect message so they rejoin with
+   the new pack and catalogs.
 
 ### A network with a proxy
 
@@ -246,7 +250,7 @@ Datapack discovery also reads Minecraft 26.x villager and wandering trader trade
 | `item-display-variants` | `seen` | Which items get those models. `seen`: the items this server has shown in item displays, and every model bone; `all`: every custom item (each client then builds a model for every item while loading) |
 | `learn-inventory-items` | `false` | On join, pickup or inventory close, and half a second after an inventory click, drag or hand swap, check the player's inventory and cursor for items with an item model or custom model data obtained after the last build and schedule a build about a minute later; items already in that build never trigger one. This includes items a menu plugin gives itself after cancelling a click, but never the clicked menu icon. Items given later than half a second are noticed at the next close, pickup, join or quit. Stores at most 2048 items in `plugins/Twilight/inventory-items.txt` using Paper item serialization, including for offline players. Every pack build and every player quit also saves the items in online inventories, so a restart keeps them. Takes effect on restart; changed custom items require the restart described by `geyser.restart-for-item-changes`. |
 | `visible-frame-models` | `true` | Show custom display models in visible item frames; takes effect on restart ([item displays](#item-displays)) |
-| `player-heads` | `true` | Player heads show their skins on Bedrock instead of Steve's (menus, hands, armour stands, holograms); new heads need a restart ([player heads](#player-heads)) |
+| `player-heads` | `true` | Player heads show their skins on Bedrock instead of Steve's (menus, hands, armour stands, holograms); new heads need a restart on upstream Geyser, or refresh at runtime on a Twilight-compatible fork ([player heads](#player-heads)) |
 | `entity-textures` | `false` | Convert supported entity textures. Downloads Mojang files (Minecraft EULA); see [Mojang material](#mojang-material). |
 | `entity-texture-variants` | `false` | Convert conditional entity textures; requires `entity-textures`. Downloads Mojang files (Minecraft EULA); see [Mojang material](#mojang-material). |
 | `player-head-skins-of-players` | `1024` | Also register the skins of this many most recent players, for heads of players that menus show (`0`: none) |
@@ -820,15 +824,18 @@ the server and on the proxy registers them (`geyser.player-heads`, `bedrock.play
 - **The players.** The skins of the players who join (`geyser.player-head-skins-of-players`, the 1024 most recent
   by default): menus often show a player's own head or other players' heads (profiles, top lists, friends,
   auction sellers), which no configuration names. Bedrock players' skins are read too, once Floodgate has them.
-  A new player never starts a build or asks for a restart: the skins go into the next build and Geyser registers
-  them at its next start; on a proxy, the players' skins of every server are taken in turn.
+  A newly seen skin schedules a debounced build so the head can render without waiting for the next content
+  change: with a Twilight-compatible Geyser fork the published skull is refreshed at runtime, and connected
+  Bedrock sessions are asked to reconnect; on upstream Geyser the restart notice appears as for other changes.
+  On a proxy, the players' skins of every server are taken in turn.
 - **The world.** Armour stands, mobs, item frames, displays and dropped items, as their chunks load; heads in
   displays a plugin sends only as packets are reported by Geyser on the server or by twilight-proxy.
 
 The heads are kept in `player-heads.txt` and the players' skins in `player-skins.txt` (a skin hash and the time
 it was last seen; nothing else about the player). Geyser registers at most 4096 skulls; the heads the server shows
-come first and the players' skins fill the rest. Geyser registers skulls when it starts, so a build with new
-shown heads asks for a restart, like new items. A head in an item display is drawn with its skin as Java draws it
+come first and the players' skins fill the rest. On upstream Geyser, which registers skulls only when it starts,
+a build with new shown heads asks for a restart, like new items; a Twilight-compatible Geyser fork publishes
+the new skulls through its runtime custom-content refresh instead. A head in an item display is drawn with its skin as Java draws it
 (the skin is downloaded once from Mojang's texture server into `cache/skins/`). Placed head blocks were already
 drawn with their skins by Geyser.
 
@@ -1708,7 +1715,7 @@ Veri paketi keşfi Minecraft 26.x köylü ve gezgin tüccar ticaretlerinin girdi
 | `item-display-variants` | `seen` | Bu modelleri hangi eşyaların alacağı. `seen`: bu sunucunun eşya görüntülerinde gösterdiği eşyalar ve her model kemiği; `all`: her özel eşya (her istemci yüklerken her eşya için bir model kurar) |
 | `learn-inventory-items` | `false` | Katılma, eşya alma veya envanter kapatmada ve envanterde tıklama, sürükleme veya el değiştirmeden yarım saniye sonra oyuncunun envanterini ve imlecini son derlemeden sonra edinilen eşya modeli veya özel model verisi bulunan eşyalar için kontrol eder ve yaklaşık bir dakika sonrasına derleme planlar; son derlemede zaten bulunan eşyalar derleme başlatmaz. Menü eklentisinin tıklamayı iptal edip kendisinin verdiği eşyalar da buna dahildir, ancak tıklanan menü simgesi asla öğrenilmez. Yarım saniyeden sonra verilen eşyalar sonraki kapatma, eşya alma, katılma veya çıkışta fark edilir. Paper eşya serileştirmesiyle en fazla 2048 eşyayı, çevrimdışı oyuncular için de, `plugins/Twilight/inventory-items.txt` dosyasında saklar. Her paket derlemesi ve her oyuncu çıkışı da çevrimiçi envanterlerdeki eşyaları kaydeder, böylece yeniden başlatmada korunurlar. Yeniden başlatmada geçerli olur; değişen özel eşyalar için `geyser.restart-for-item-changes` ayarının açıkladığı yeniden başlatma gerekir. |
 | `visible-frame-models` | `true` | Görünür eşya çerçevelerinde özel görüntü modellerini gösterir; yeniden başlatınca uygulanır ([eşya görüntüleri](#eşya-görüntüleri)) |
-| `player-heads` | `true` | Oyuncu kafaları Bedrock'ta Steve'inki yerine kendi skinleriyle görünür (menüler, eller, zırh standları, hologramlar); yeni kafalar yeniden başlatma gerektirir ([oyuncu kafaları](#oyuncu-kafaları)) |
+| `player-heads` | `true` | Oyuncu kafaları Bedrock'ta Steve'inki yerine kendi skinleriyle görünür (menüler, eller, zırh standları, hologramlar); yeni kafalar upstream Geyser'da yeniden başlatma gerektirir, Twilight uyumlu fork'ta çalışma anında yenilenir ([oyuncu kafaları](#oyuncu-kafaları)) |
 | `entity-textures` | `false` | Desteklenen varlık dokularını dönüştürür. Mojang dosyalarını indirir (Minecraft EULA); bkz. [Mojang materyali](#mojang-materyali). |
 | `entity-texture-variants` | `false` | Koşullu varlık dokularını dönüştürür; `entity-textures` gerektirir. Mojang dosyalarını indirir (Minecraft EULA); bkz. [Mojang materyali](#mojang-materyali). |
 | `player-head-skins-of-players` | `1024` | Menülerin gösterdiği oyuncu kafaları için en son bu kadar oyuncunun skinini de kaydeder (`0`: hiçbiri) |
@@ -2288,9 +2295,11 @@ sunucudaki ve proxy'deki Geyser da onları kaydeder (`geyser.player-heads`, `bed
 - **Oyuncular.** Katılan oyuncuların skinleri (`geyser.player-head-skins-of-players`, varsayılan olarak en son
   1024 oyuncu): menüler sıkça oyuncunun kendi kafasını veya başka oyuncuların kafalarını gösterir (profiller,
   sıralama listeleri, arkadaşlar, açık artırma satıcıları) ve bunların adını hiçbir yapılandırma vermez. Bedrock
-  oyuncularının skinleri de Floodgate onları aldığında okunur. Yeni bir oyuncu asla derleme başlatmaz veya
-  yeniden başlatma istemez: skinler sonraki derlemeye girer ve Geyser onları bir sonraki açılışında kaydeder;
-  proxy'de her sunucunun oyuncu skinleri sırayla alınır.
+  oyuncularının skinleri de Floodgate onları aldığında okunur. Yeni görülen bir skin, kafanın bir sonraki içerik
+  değişikliğini beklemeden çizilebilmesi için gecikmeli bir derleme başlatır: Twilight uyumlu Geyser fork'unda
+  yayınlanan kafa çalışma anında yenilenir ve bağlı Bedrock oturumlarından yeniden bağlanmaları istenir; upstream
+  Geyser'da diğer değişikliklerdeki gibi yeniden başlatma uyarısı çıkar. Proxy'de her sunucunun oyuncu skinleri
+  sırayla alınır.
 - **Dünya.** Zırh standları, moblar, eşya çerçeveleri, görüntüler ve düşen eşyalar, yığınları yüklenirken;
   eklentilerin yalnızca paket olarak gönderdiği görüntülerdeki kafaları sunucudaki Geyser veya twilight-proxy
   bildirir.

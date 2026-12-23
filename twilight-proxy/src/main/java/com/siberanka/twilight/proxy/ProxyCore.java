@@ -66,6 +66,7 @@ public final class ProxyCore implements TwilightProxyApi {
     private volatile boolean runtimeSettled;
     /** Why twilight-proxy is not attached to Geyser ("" once attached). */
     private volatile String geyserProblem = "not attached yet";
+    private volatile String reportedBlocks;
     private final Sessions.Attacher attacher;
     private volatile boolean enabled;
     private volatile long lastAttachAttempt;
@@ -90,6 +91,10 @@ public final class ProxyCore implements TwilightProxyApi {
     /** Export state already handled per server: size and modification time. */
     private final Map<String, String> localSeen = new ConcurrentHashMap<>();
     private final java.util.concurrent.atomic.AtomicBoolean localBusy = new java.util.concurrent.atomic.AtomicBoolean();
+    private final java.util.concurrent.atomic.AtomicBoolean runtimeRefreshPending = new java.util.concurrent.atomic.AtomicBoolean();
+    private final java.util.Set<RuntimeContentChange> pendingRuntimeChanges = ConcurrentHashMap.newKeySet();
+    private record RuntimeContentChange(String description, String fallbackWarning) {
+    }
     /** Item mappings changed after Geyser registered its items: what the restart would bring, or null. */
     private volatile String restartPending;
     private volatile long restartPendingSince;
@@ -116,17 +121,22 @@ public final class ProxyCore implements TwilightProxyApi {
         this.transfers = new AutoTransfers(platform, store);
         store.onChange(pack -> {
             prewarm(pack);
+            if (geyser != null) runtimeRefreshPending.set(true);
             queueItemMappings();
             ProxyRuntime running = runtime;
             String blocks = running == null ? null : running.packsChanged();
             ProxyModels shown = models;
             String entities = shown == null ? null : shown.packsChanged();
-            if (entities != null) pendRestart(entities);
+            if (entities != null) {
+                pendingRuntimeChanges.add(new RuntimeContentChange(entities,
+                        "Entity models changed (" + entities + "). Geyser registers model entities when it starts:"
+                                + " restart the proxy; until then the new or changed models stay in display mode."));
+            }
             if (blocks != null && !blocks.equals(reportedBlocks)) {
                 reportedBlocks = blocks;
-                platform.warn("Custom blocks for Geyser changed (" + blocks + "). Geyser registers custom blocks when it starts:"
-                        + " restart the proxy; until then Bedrock players see new or changed blocks as before.", null);
-                pendRestart(blocks);
+                pendingRuntimeChanges.add(new RuntimeContentChange(blocks,
+                        "Custom blocks for Geyser changed (" + blocks + "). Geyser registers custom blocks when it starts:"
+                                + " restart the proxy; until then Bedrock players see new or changed blocks as before."));
             }
         });
     }
@@ -257,13 +267,11 @@ public final class ProxyCore implements TwilightProxyApi {
         startHost();
         platform.async(() -> platform.serverNames().forEach(server -> store.pack(server).ifPresent(this::prewarm)));
         if (loginLimitSetting != null) checkLoginLimit(loginLimitSetting, loginLimitMillis);
-        writeItemMappings();
+        writeItemMappings(true);
         startRuntime();
     }
 
     /** Twilight's runtime on the proxy's Geyser; settings in {@code bedrock} take effect on restart. */
-    private volatile String reportedBlocks;
-
     /**
      * Custom blocks registered before the proxy enabled this plugin: BungeeCord forks such as FlameCord enable
      * Geyser, and Geyser defines its blocks, before twilight-proxy's own start. Their pack list follows the
@@ -612,10 +620,20 @@ public final class ProxyCore implements TwilightProxyApi {
 
     // --- Item mappings for the proxy's Geyser ------------------------------------------------
 
-    /** Geyser is about to read custom_mappings (it does once, when it starts). */
+    /** Geyser is about to read custom_mappings (it does once, when it starts, and again on a runtime refresh). */
     void beforeGeyserItems() {
+        Sessions bridge = geyser;
+        if (bridge != null && bridge.itemsRegistered()) {
+            // Runtime refresh callback: ProxyCore already wrote the mappings before requesting the refresh,
+            // and Geyser has already read them when it fires this event. Do not queue another refresh from
+            // inside the build thread.
+            return;
+        }
+        // Pre-registration changes are part of Geyser's startup content; no runtime refresh is needed yet.
+        pendingRuntimeChanges.clear();
+        runtimeRefreshPending.set(false);
         retireStaleFiles();
-        writeItemMappings();
+        writeItemMappings(false);
         if (skippedCraftEngineItems > 0) {
             platform.info("Left " + skippedCraftEngineItems + " item(s) to CraftEngine's Geyser extension.");
         }
@@ -762,22 +780,24 @@ public final class ProxyCore implements TwilightProxyApi {
         if (geyser == null || !mappingsQueued.compareAndSet(false, true)) return;
         platform.later(() -> {
             mappingsQueued.set(false);
-            writeItemMappings();
+            writeItemMappings(true);
         }, 3_000);
     }
 
     /**
      * Merges the Geyser item mappings in the packs of the servers ({@code auto} and files in {@code packs/}) into
-     * {@link ItemMappings#FILE} in Geyser's {@code custom_mappings}. Geyser registers custom items when it starts;
-     * a file that changes afterwards needs a proxy restart, which is logged.
+     * {@link ItemMappings#FILE} in Geyser's {@code custom_mappings}; a running Geyser can refresh them when its
+     * optional runtime custom-content API is available.
      */
-    private synchronized void writeItemMappings() {
+    private synchronized void writeItemMappings(boolean allowRuntimeRefresh) {
         Sessions bridge = geyser;
         ProxyConfig current = config;
         if (bridge == null || current == null) return;
+        boolean refreshRequested = allowRuntimeRefresh && runtimeRefreshPending.getAndSet(false);
         Optional<Path> folder = bridge.geyserFolder();
         if (folder.isEmpty()) {
             mappingsState = "Geyser's folder is unknown";
+            if (refreshRequested) runtimeRefreshPending.set(true);
             return;
         }
         Path custom = folder.get().resolve("custom_mappings");
@@ -838,25 +858,106 @@ public final class ProxyCore implements TwilightProxyApi {
             mappingsCopies = copies;
             if (merge.count() == 0 && !Files.isRegularFile(custom.resolve(ItemMappings.FILE))) {
                 mappingsState = "no Twilight items in the servers' packs yet";
+                if (allowRuntimeRefresh) {
+                    finishRuntimeContentChanges(bridge, List.copyOf(pendingRuntimeChanges), false, "",
+                            bridge.itemsRegistered() || attachedLate, refreshRequested);
+                }
                 return;
             }
             boolean changed = ItemMappings.write(custom, merge);
             String summary = merge.count() + " item(s) from " + (servers.isEmpty() ? "no server" : String.join(", ", servers.keySet()));
             boolean registered = bridge.itemsRegistered() || attachedLate;
-            if (changed && registered) {
-                mappingsState = summary + "; restart the proxy to register the changes";
-                platform.warn("Item mappings for Geyser changed (" + summary + "). Geyser registers custom items when it starts:"
-                        + " restart the proxy; until then Bedrock players see new or changed items as their base item.", null);
-                pendRestart(summary);
-            } else if (changed) {
-                mappingsState = summary;
-                platform.info("Wrote item mappings for Geyser: " + summary + ".");
-            } else {
-                mappingsState = summary + (registered ? ", registered" : "");
+            if (!allowRuntimeRefresh) {
+                if (changed) {
+                    mappingsState = summary;
+                    platform.info("Wrote item mappings for Geyser: " + summary + ".");
+                } else {
+                    mappingsState = summary + (registered ? ", registered" : "");
+                }
+                return;
             }
+            finishRuntimeContentChanges(bridge, List.copyOf(pendingRuntimeChanges), changed, summary, registered,
+                    refreshRequested);
         } catch (IOException | RuntimeException failure) {
             mappingsState = "could not be written";
             platform.warn("Could not write " + ItemMappings.FILE + " in " + custom + ": " + failure.getMessage(), null);
+            if (allowRuntimeRefresh) {
+                fallbackRuntimeContentChanges(List.copyOf(pendingRuntimeChanges), false, "", false, null);
+            }
+        }
+    }
+
+    private void finishRuntimeContentChanges(Sessions bridge, List<RuntimeContentChange> changes,
+                                             boolean mappingsChanged, String summary, boolean registered,
+                                             boolean refreshRequested) {
+        if (!registered) {
+            // Geyser has not registered its content yet; startup will read the written mappings.
+            pendingRuntimeChanges.removeAll(changes);
+            if (mappingsChanged) {
+                mappingsState = summary;
+                platform.info("Wrote item mappings for Geyser: " + summary + ".");
+            } else {
+                mappingsState = summary;
+            }
+            return;
+        }
+        boolean mappingNeedsRefresh = mappingsChanged;
+        if (!refreshRequested && changes.isEmpty() && !mappingNeedsRefresh) {
+            mappingsState = summary + ", registered";
+            return;
+        }
+
+        Optional<java.util.concurrent.CompletableFuture<Void>> refresh;
+        try {
+            refresh = bridge.refreshCustomContent();
+        } catch (RuntimeException | LinkageError failure) {
+            fallbackRuntimeContentChanges(changes, mappingsChanged, summary, registered, failure);
+            return;
+        }
+        if (refresh.isEmpty()) {
+            fallbackRuntimeContentChanges(changes, mappingsChanged, summary, registered, null);
+            return;
+        }
+
+        refresh.get().whenComplete((ignored, failure) -> platform.later(() -> {
+            if (failure != null) {
+                Throwable cause = failure instanceof java.util.concurrent.CompletionException && failure.getCause() != null
+                        ? failure.getCause() : failure;
+                fallbackRuntimeContentChanges(changes, mappingsChanged, summary, registered, cause);
+                return;
+            }
+            pendingRuntimeChanges.removeAll(changes);
+            if (pendingRuntimeChanges.isEmpty() && !runtimeRefreshPending.get()) {
+                restartPending = null;
+                restartPendingSince = 0;
+            }
+            mappingsState = summary.isEmpty() ? "runtime custom content refreshed" : summary + ", runtime refreshed";
+            platform.info("Geyser runtime custom-content refresh completed.");
+            int reconnected = bridge.disconnectOnline("Twilight updated the Bedrock custom content; please reconnect.");
+            if (reconnected > 0) {
+                platform.info("Disconnected " + reconnected + " Bedrock session(s) so they reconnect with the refreshed content.");
+            }
+        }, 0));
+    }
+
+    private void fallbackRuntimeContentChanges(List<RuntimeContentChange> changes, boolean mappingsChanged,
+                                               String summary, boolean registered, Throwable refreshFailure) {
+        pendingRuntimeChanges.removeAll(changes);
+        if (refreshFailure != null) {
+            platform.warn("Geyser runtime custom-content refresh failed: " + Sessions.describe(refreshFailure), refreshFailure);
+        }
+        if (mappingsChanged && registered) {
+            mappingsState = summary + "; restart the proxy to register the changes";
+            platform.warn("Item mappings for Geyser changed (" + summary + "). Geyser registers custom items when it starts:"
+                    + " restart the proxy; until then Bedrock players see new or changed items as their base item.", null);
+            pendRestart(summary);
+        } else if (mappingsChanged) {
+            mappingsState = summary;
+            platform.info("Wrote item mappings for Geyser: " + summary + ".");
+        }
+        for (RuntimeContentChange change : changes) {
+            platform.warn(change.fallbackWarning(), null);
+            pendRestart(change.description());
         }
     }
 

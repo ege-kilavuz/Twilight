@@ -169,8 +169,8 @@ final class ProxyModels implements AutoCloseable {
     }
 
     /**
-     * A pack changed. Returns what a restart would bring when Geyser already registered other definitions, else null. Definitions
-     * can only be registered when Geyser starts, like items.
+     * A pack changed. Returns what a restart would bring when Geyser already registered other definitions, else null.
+     * Upstream Geyser registers definitions only at startup; Twilight-compatible forks can refresh them at runtime.
      */
     synchronized String packsChanged() {
         ModelPool.Merged now = poolNow();
@@ -180,11 +180,8 @@ final class ProxyModels implements AutoCloseable {
         if (!ModelPool.restartNeeded(registeredSignature, now, bridge.fired() || late)) return null;
         persist(now);
         String text = now.catalog().models().size() + " entity model definition(s)";
-        if (!now.signature().equals(reportedRestart)) {
-            reportedRestart = now.signature();
-            host.warn("Entity models changed (" + text + "). Geyser registers model entities when it starts: restart the proxy; "
-                    + "until then the new or changed models stay in display mode.");
-        }
+        if (now.signature().equals(reportedRestart)) return null;
+        reportedRestart = now.signature();
         return text;
     }
 

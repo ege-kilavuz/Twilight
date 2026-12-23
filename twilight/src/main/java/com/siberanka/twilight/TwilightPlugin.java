@@ -306,7 +306,15 @@ public final class TwilightPlugin extends JavaPlugin {
                         @Override public boolean usable(org.geysermc.geyser.api.connection.GeyserConnection connection, String id) {
                             return renderEntities && live.hasModel(connection, catalog.byId(id));
                         }
-                    }, null);
+                    }, () -> {
+                        try {
+                            return com.siberanka.twilight.integration.model.EntityModelCatalog.read(servedPack())
+                                    .forProviders(this::entityProviderEnabled);
+                        } catch (java.io.IOException failure) {
+                            getLogger().warning("Entity models: could not re-read the exported pack: " + failure.getMessage());
+                            return catalog;
+                        }
+                    });
             if (displayBridge instanceof com.siberanka.twilight.integration.display.GeyserDisplayBridge display) display.entityModels(entityModelBridge);
         } catch (Exception | LinkageError failure) {
             entityModelStatus = "display mode (local Geyser integration could not start)";
@@ -457,6 +465,12 @@ public final class TwilightPlugin extends JavaPlugin {
                 if (itemDisplayModels() || localGeyserEnabled()
                         || proxyChannel != null) scheduleBuild(added.size() + " new player head(s)", 1200L);
             });
+            if (playerSkins != null) {
+                playerSkins.onNew(added -> {
+                    if (itemDisplayModels() || localGeyserEnabled()
+                            || proxyChannel != null) scheduleBuild(added.size() + " new player skin(s)", 1200L);
+                });
+            }
             var tracked = playerHeads;
             scheduler.delayed(() -> CompletableFuture.runAsync(() -> {
                 if (!isEnabled()) return;
@@ -1089,7 +1103,9 @@ public final class TwilightPlugin extends JavaPlugin {
                         + "|own=" + Integer.toHexString(new java.util.TreeSet<>(shownOwn).hashCode())
                         + "|sprites=" + Integer.toHexString(new java.util.TreeSet<>(chatSpriteKeys).hashCode())
                         + (chatSprites == null ? "" : "|chat-heads=" + Integer.toHexString(new java.util.TreeMap<>(chatHeadsKnown).hashCode()))
-                        + "|heads=" + Integer.toHexString(java.util.Objects.hash(headSkins, headNames)) + "|pocket=" + pocketContainerLayout()
+                        + "|heads=" + Integer.toHexString(java.util.Objects.hash(headSkins, headNames))
+                        + "|player-skins=" + Integer.toHexString(new java.util.ArrayList<>(joinedSkins).hashCode())
+                        + "|pocket=" + pocketContainerLayout()
                         + "|scoreboard=" + scoreboardNumbers()
                         + "|sidebar=" + sidebarWidth()
                         + "|experimental=" + features
@@ -1938,7 +1954,18 @@ public final class TwilightPlugin extends JavaPlugin {
             if (languageBridge != null) languageBridge.refresh();
             operationLog.info("live-pack", "Bedrock players get the new pack when they join");
         }
+        boolean runtimeRefreshed = deploymentResult.success() && refreshRuntimeCustomContent(operationLog);
+        if (runtimeRefreshed && live != null && nativeCatalogs) {
+            live.prepare();
+            if (languageBridge != null) languageBridge.refresh();
+            operationLog.info("live-pack", "Bedrock players get the new pack when they join");
+        }
         int models = pendingEntityModels();
+        if (runtimeRefreshed && !nativeCatalogs && models == 0 && !deploymentResult.restartRequired()) {
+            restartRequest = new RestartRequest(false, false, 0);
+            operationLog.info("geyser-reload", "not needed: runtime custom-content refresh completed");
+            return;
+        }
         if (nativeCatalogs) operationLog.warn("native-catalog-restart", "Mob or projectile property catalog changed; a full restart is required.");
         refreshRestartRequest(deploymentResult.restartRequired(), models > 0 || nativeCatalogs);
         if (deploymentResult.restartRequired() || models > 0 || nativeCatalogs) {
@@ -1973,6 +2000,46 @@ public final class TwilightPlugin extends JavaPlugin {
         boolean accepted = result.get(15, TimeUnit.SECONDS);
         if (!accepted) throw new IllegalStateException("Geyser rejected the reload command after deployment");
         operationLog.info("geyser-reload", "command accepted");
+    }
+
+    private boolean refreshRuntimeCustomContent(OperationLog operationLog) {
+        if (!localGeyserEnabled()) return false;
+        try {
+            var api = org.geysermc.geyser.api.GeyserApi.api();
+            var refresh = com.siberanka.twilight.geyser.RuntimeCustomContentRefresh.request(api);
+            if (refresh.isEmpty()) return false;
+            // Deployment runs on Twilight's worker thread, so waiting here serializes the operation without
+            // blocking the server thread. A failed or hung Geyser refresh falls back to the restart path.
+            try {
+                refresh.get().get(120, TimeUnit.SECONDS);
+            } catch (java.util.concurrent.TimeoutException timeout) {
+                operationLog.warn("geyser-custom-content-refresh-failed",
+                        "Runtime custom-content refresh did not finish within 120 seconds");
+                return false;
+            } catch (java.util.concurrent.ExecutionException failure) {
+                Throwable cause = failure.getCause() == null ? failure : failure.getCause();
+                operationLog.warn("geyser-custom-content-refresh-failed",
+                        "Runtime custom-content refresh failed: " + rootMessage(cause));
+                return false;
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+                operationLog.warn("geyser-custom-content-refresh-failed",
+                        "Runtime custom-content refresh was interrupted");
+                return false;
+            }
+            operationLog.info("geyser-custom-content-refresh", "runtime custom-content refresh completed");
+            int reconnected = com.siberanka.twilight.geyser.RuntimeCustomContentRefresh.disconnectOnline(
+                    api, "Twilight updated the Bedrock custom content; please reconnect.");
+            if (reconnected > 0) {
+                operationLog.info("bedrock-reconnect",
+                        "Disconnected " + reconnected + " Bedrock session(s) so they reconnect with the refreshed content");
+            }
+            return true;
+        } catch (RuntimeException | LinkageError failure) {
+            operationLog.warn("geyser-custom-content-refresh-failed",
+                    "Runtime custom-content refresh failed: " + rootMessage(failure));
+            return false;
+        }
     }
 
     private void scheduleProviderBuild(String reason, long delayTicks) {
