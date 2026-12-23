@@ -113,7 +113,7 @@ public final class TridentProjectileBridge implements AutoCloseable {
         selectors.forEach((selector, id) -> {
             if (actors.containsKey(id)) active.put(selector, id);
         });
-        return new Catalog(active, !active.isEmpty());
+        return new Catalog(active, !active.isEmpty(), authoritative);
     }
 
     public static boolean runtimeSupported() {
