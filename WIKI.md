@@ -889,9 +889,11 @@ On this fork:
 - **Scoped refresh:** when the running Geyser offers `refreshCustomContent(Set<CustomContentScope>)`, Twilight rebuilds only
   the catalogs a deployment changed (resource packs, skulls, blocks, items, entity definitions/properties) and reuses the rest
   of the active generation, so a texture-only or entity-only change does not rebuild item mappings or pack snapshots.
-- **No disconnect for compatible players:** a connected session whose client-visible content is unchanged (same item/block
-  mappings, entity identifiers/properties and pack version) is switched to the published generation in place and can be
-  switched to the new pack without being kicked. `runtime-refresh-players` only applies to sessions that cannot switch in place.
+- **No disconnect for compatible players:** a connected session is checked only for its own Bedrock protocol; when its
+  item/block mappings, tags, entity identifiers/properties and resource pack UUID+version are unchanged it is switched to the
+  published generation on its event loop together with its pinned mappings, so it keeps playing without a reconnect or chat
+  notice. `runtime-refresh-players` only applies to sessions that cannot switch in place (new items, blocks, entity
+  definitions/properties or pack versions).
 - **Native mob skins and custom trident projectiles on a proxy:** the backend selects the mob skin variant/biome/tag and the
   trident actor from the pack and sends the state to twilight-proxy over the signed `ENTITY_STATE` channel; the proxy
   registers the properties/actors with its Geyser and applies the state to the sessions on that backend.
@@ -2396,9 +2398,11 @@ Bu çatalda:
   değiştirdiği katalogları (kaynak paketleri, kafalar, bloklar, eşyalar, varlık tanımları/özellikleri) yeniden kurar, aktif
   neslin geri kalanını yeniden kullanır; yalnız doku veya yalnız varlık değişikliği eşya eşlemelerini ya da paket anlık
   görüntülerini yeniden kurmaz.
-- **Uyumlu oyuncuyu atmadan:** istemciye görünen içeriği değişmeyen bağlı oturum (aynı eşya/blok eşlemeleri, varlık
-  tanımları/özellikleri ve paket sürümü) yayınlanan nesle yerinde geçirilir; oyuncu atılmadan yeni pakete geçirilebilir.
-  `runtime-refresh-players` yalnızca yerinde geçemeyen oturumlara uygulanır.
+- **Uyumlu oyuncuyu atmadan:** bağlı oturum yalnızca kendi Bedrock protokolü için denetlenir; eşya/blok eşlemeleri,
+  etiketler, varlık tanımları/özellikleri ve kaynak paketi UUID+sürümü değişmemişse oturum, olay döngüsünde sabitlenmiş
+  eşlemeleriyle birlikte yayınlanan nesle geçirilir; oyuncu yeniden bağlanmadan ve sohbet bildirimi almadan oynamaya devam
+  eder. `runtime-refresh-players` yalnızca yerinde geçemeyen oturumlara uygulanır (yeni eşya, blok, varlık
+  tanımı/özelliği veya paket sürümü).
 - **Proxy'de yerel mob görünümleri ve özel trident mermileri:** arka uç, paketten mob görünüm varyantı/biyom/etiketi ve
   trident aktörünü seçip durumu imzalı `ENTITY_STATE` kanalıyla twilight-proxy'ye gönderir; proxy özellikleri/aktörleri
   kendi Geyser'ına kaydeder ve durumu o arka uçtaki oturumlara uygular.
