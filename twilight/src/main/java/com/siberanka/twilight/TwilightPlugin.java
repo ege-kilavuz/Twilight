@@ -90,6 +90,7 @@ public final class TwilightPlugin extends JavaPlugin {
     private com.siberanka.twilight.integration.display.GeyserWornElytra wornElytra;
     private com.siberanka.twilight.integration.mob.MobSkinBridge mobSkins;
     private com.siberanka.twilight.integration.mob.TridentProjectileBridge tridentProjectiles;
+    private com.siberanka.twilight.integration.mob.ProxyEntityStateBridge proxyEntityStates;
     private com.siberanka.twilight.integration.mob.SpearComponentsBridge spearComponents;
     private com.siberanka.twilight.integration.proxy.ProxyPackChannel proxyChannel;
     /** The custom items this server shows in item displays; only they (and model bones) get display models. */
@@ -482,6 +483,12 @@ public final class TwilightPlugin extends JavaPlugin {
                 if (itemDisplayModels() || localGeyserEnabled()
                         || proxyChannel != null) scheduleBuild(added.size() + " new player head(s)", 1200L);
             });
+            if (playerSkins != null) {
+                playerSkins.onNew(added -> {
+                    if (itemDisplayModels() || localGeyserEnabled()
+                            || proxyChannel != null) scheduleBuild(added.size() + " new player skin(s)", 1200L);
+                });
+            }
             var tracked = playerHeads;
             scheduler.delayed(() -> CompletableFuture.runAsync(() -> {
                 if (!isEnabled()) return;
@@ -711,6 +718,15 @@ public final class TwilightPlugin extends JavaPlugin {
             }
         }
 
+        if (proxyChannel != null && !localGeyserEnabled()
+                && (nativeMobSkinsEnabled() || experimental(ExperimentalFeature.TRIDENT_PROJECTILES))) {
+            try {
+                proxyEntityStates = com.siberanka.twilight.integration.mob.ProxyEntityStateBridge.start(this,
+                        getDataFolder().toPath().resolve(com.siberanka.twilight.deploy.PackExport.PACK), proxyChannel);
+            } catch (RuntimeException | LinkageError failure) {
+                getLogger().log(Level.WARNING, "Native mob skins and custom trident projectiles are unavailable on the proxy.", failure);
+            }
+        }
         startProxyEntityModels();
 
         TwilightCommand command = new TwilightCommand(this);
@@ -865,6 +881,7 @@ public final class TwilightPlugin extends JavaPlugin {
             catch (Exception failure) { getLogger().log(Level.WARNING, "Could not close custom trident Riptide", failure); }
         }
         if (spearComponents != null) spearComponents.close();
+        if (proxyEntityStates != null) proxyEntityStates.close();
         if (tridentProjectiles != null) {
             try { tridentProjectiles.close(); }
             catch (RuntimeException | LinkageError failure) { getLogger().log(Level.WARNING, "Could not close trident projectile bridge", failure); }
@@ -1118,7 +1135,9 @@ public final class TwilightPlugin extends JavaPlugin {
                         + "|own=" + Integer.toHexString(new java.util.TreeSet<>(shownOwn).hashCode())
                         + "|sprites=" + Integer.toHexString(new java.util.TreeSet<>(chatSpriteKeys).hashCode())
                         + (chatSprites == null ? "" : "|chat-heads=" + Integer.toHexString(new java.util.TreeMap<>(chatHeadsKnown).hashCode()))
-                        + "|heads=" + Integer.toHexString(java.util.Objects.hash(headSkins, headNames)) + "|pocket=" + pocketContainerLayout()
+                        + "|heads=" + Integer.toHexString(java.util.Objects.hash(headSkins, headNames))
+                        + "|player-skins=" + Integer.toHexString(new java.util.ArrayList<>(joinedSkins).hashCode())
+                        + "|pocket=" + pocketContainerLayout()
                         + "|scoreboard=" + scoreboardNumbers()
                         + "|sidebar=" + sidebarWidth()
                         + "|experimental=" + features
@@ -2003,14 +2022,21 @@ public final class TwilightPlugin extends JavaPlugin {
      * Lets a Geyser that offers it register the deployed content now. Runs on the worker, as does the late completion, so
      * no other deployment changes the files in between. Returns whether the content is registered.
      */
-    private boolean refreshGeyser(OperationLog operationLog, boolean nativeCatalogs) throws Exception {
+    private boolean refreshGeyser(OperationLog operationLog, boolean nativeCatalogs,
+                                  Set<com.siberanka.twilight.geyser.RuntimeCustomContentRefresh.Scope> changedScopes)
+            throws Exception {
         RuntimeRefresh refresh = runtimeRefresh;
         if (refresh == null || !runtimeRefreshEnabled || !localGeyser() || !localGeyserEnabled()) return false;
         var live = config.sendPackToBedrock() ? livePacks : null;
         var state = deployment.registrationState();
         // Property catalogs belong to their registration: the new pack is offered only once Geyser published it.
         Object pack = live == null ? null : nativeCatalogs ? live.stage() : live.refreshing();
-        operationLog.info("geyser-refresh", "asking Geyser to register the new content");
+        // With a Geyser that offers scoped refreshes, only the changed catalogs are rebuilt.
+        Set<com.siberanka.twilight.geyser.RuntimeCustomContentRefresh.Scope> scopes =
+                changedScopes == null || changedScopes.isEmpty()
+                        ? Set.of(com.siberanka.twilight.geyser.RuntimeCustomContentRefresh.Scope.ALL)
+                        : Set.copyOf(changedScopes);
+        operationLog.info("geyser-refresh", "asking Geyser to register the new content for " + scopes);
         boolean done = refresh.run(() -> {
             try {
                 worker.execute(() -> {
@@ -2023,7 +2049,7 @@ public final class TwilightPlugin extends JavaPlugin {
             } catch (java.util.concurrent.RejectedExecutionException stopping) {
                 // The server is stopping.
             }
-        });
+        }, scopes);
         if (done) published(live, pack, state);
         operationLog.info("geyser-refresh", refresh.status());
         return done;
@@ -2052,7 +2078,8 @@ public final class TwilightPlugin extends JavaPlugin {
         }
         int models = pendingEntityModels();
         boolean items = deploymentResult.restartRequired();
-        if (deploymentResult.success() && (items || models > 0 || nativeCatalogs) && refreshGeyser(operationLog, nativeCatalogs)) {
+        if (deploymentResult.success() && (items || models > 0 || nativeCatalogs)
+                && refreshGeyser(operationLog, nativeCatalogs, deploymentResult.changedScopes())) {
             items = deployment.registrationPending();
             models = pendingEntityModels();
             nativeCatalogs = pendingNativeCatalogs();

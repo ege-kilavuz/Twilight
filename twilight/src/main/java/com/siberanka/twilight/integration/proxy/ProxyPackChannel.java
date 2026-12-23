@@ -73,6 +73,7 @@ public final class ProxyPackChannel implements PluginMessageListener, Listener, 
     private volatile java.util.function.Consumer<PackChannel.ModelReady> modelReady = ignored -> { };
     private volatile java.util.function.Consumer<UUID> viewerQuit = ignored -> { };
     private final java.util.concurrent.atomic.AtomicLong modelMessages = new java.util.concurrent.atomic.AtomicLong();
+    private final java.util.concurrent.atomic.AtomicLong entityMessages = new java.util.concurrent.atomic.AtomicLong();
 
     private ProxyPackChannel(Plugin plugin, java.util.function.ObjLongConsumer<Runnable> later, Path pack,
                              List<PackChannel.Key> keys, java.util.concurrent.Executor background, Path snapshotDirectory) {
@@ -160,6 +161,29 @@ public final class ProxyPackChannel implements PluginMessageListener, Listener, 
         } catch (IllegalArgumentException invalid) {
             return false;
         }
+    }
+
+    /**
+     * Sends entity property / trident state to the proxy through any online player. A backend without
+     * Bedrock viewers still sends through a Java player, so the proxy can apply it to upcoming sessions.
+     */
+    public boolean sendEntityState(byte[] body) {
+        try {
+            for (Player carrier : Bukkit.getOnlinePlayers()) {
+                if (!canSendModelState(carrier) || !carrier.isOnline()) continue;
+                carrier.sendPluginMessage(plugin, PackChannel.CHANNEL,
+                        PackChannel.entityState(keyFor(carrier.getUniqueId()), System.currentTimeMillis(), body));
+                entityMessages.incrementAndGet();
+                return true;
+            }
+            return false;
+        } catch (IllegalArgumentException invalid) {
+            return false;
+        }
+    }
+
+    public long entityMessages() {
+        return entityMessages.get();
     }
 
     public long modelMessages() {

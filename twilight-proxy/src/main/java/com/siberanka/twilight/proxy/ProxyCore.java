@@ -154,13 +154,27 @@ public final class ProxyCore implements TwilightProxyApi {
     private void needsGeyser(String reason, Runnable restart) {
         ContentRefresh refresh = refreshing();
         if (refresh == null) restart.run();
-        else refresh.request(reason, restart);
+        else refresh.request(reason, restart, scopesFor(reason));
+    }
+
+    /** The refresh scopes a change reason needs; a Geyser that only offers a full refresh ignores them. */
+    static java.util.Set<com.siberanka.twilight.geyser.RuntimeCustomContentRefresh.Scope> scopesFor(String reason) {
+        return switch (reason == null ? "" : reason) {
+            case "models" -> java.util.Set.of(com.siberanka.twilight.geyser.RuntimeCustomContentRefresh.Scope.ENTITIES);
+            case "blocks" -> java.util.Set.of(
+                    com.siberanka.twilight.geyser.RuntimeCustomContentRefresh.Scope.BLOCKS,
+                    com.siberanka.twilight.geyser.RuntimeCustomContentRefresh.Scope.SKULLS);
+            case "items" -> java.util.Set.of(com.siberanka.twilight.geyser.RuntimeCustomContentRefresh.Scope.ITEMS);
+            default -> java.util.Set.of(com.siberanka.twilight.geyser.RuntimeCustomContentRefresh.Scope.ALL);
+        };
     }
 
     private void startContentRefresh(Sessions bridge) {
         if (contentRefresh != null || !bridge.offersRefresh()) return;
         contentRefresh = new ContentRefresh(platform::later, () -> bridge.refreshContent()
                 .orElseGet(() -> java.util.concurrent.CompletableFuture.failedFuture(new IllegalStateException("not offered"))),
+                scopes -> bridge.refreshContent(scopes)
+                        .orElseGet(() -> java.util.concurrent.CompletableFuture.failedFuture(new IllegalStateException("not offered"))),
                 reasons -> platform.async(() -> contentPublished(bridge)),
                 failure -> platform.warn("Geyser did not refresh its Bedrock content (" + com.siberanka.twilight.geyser.RuntimeContent.reason(failure)
                         + "); the changes need a restart.", null));
@@ -1095,6 +1109,16 @@ public final class ProxyCore implements TwilightProxyApi {
         if (message == null || message.length > PackChannel.MAX_MESSAGE) return java.util.List.of();
         ProxyConfig current = config;
         if (current == null) return java.util.List.of();
+        if (message.length > 4 && message[0] == 'T' && message[1] == 'W' && message[3] == PackChannel.ENTITY_STATE) {
+            // Entity property / trident state: verified here, then applied to the sessions on that backend.
+            Object decoded = PackChannel.read(message, transfers.keys(), System.currentTimeMillis());
+            if (decoded instanceof PackChannel.EntityState state) {
+                transfers.learn(server, PackChannel.signer(message, transfers.keys()));
+                ProxyRuntime running = runtime;
+                if (running != null) running.onEntityState(server, state.body());
+            }
+            return java.util.List.of();
+        }
         if (message.length > 4 && message[0] == 'T' && message[1] == 'W' && message[3] == PackChannel.MODEL_STATE) {
             // Entity model state: verified once here, not again by the pack transfers.
             ProxyModels shown = models;

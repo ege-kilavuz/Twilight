@@ -1,6 +1,7 @@
 /* Copyright (c) 2026 siberanka. Twilight License (PolyForm Noncommercial 1.0.0 + terms), see LICENSE. */
 package com.siberanka.twilight.geyser;
 
+import org.geysermc.geyser.api.GeyserApi;
 import org.geysermc.geyser.api.connection.GeyserConnection;
 import org.geysermc.geyser.session.GeyserSession;
 
@@ -41,7 +42,15 @@ public final class RefreshNotice {
     public synchronized int apply(Mode mode, Collection<? extends GeyserConnection> old) {
         if (mode == Mode.SILENT) return 0;
         int count = 0;
+        Object api;
+        try {
+            api = GeyserApi.api();
+        } catch (RuntimeException | LinkageError unavailable) {
+            api = null;
+        }
         for (GeyserConnection connection : old) {
+            // A Geyser that can migrate a session in place already switched it to the published content.
+            if (api != null && !RuntimeCustomContentRefresh.isStale(api, connection)) continue;
             if (!notified.add(connection)) continue;
             try {
                 if (mode == Mode.RECONNECT) {

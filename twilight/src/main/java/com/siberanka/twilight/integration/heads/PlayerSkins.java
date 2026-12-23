@@ -27,6 +27,7 @@ import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.Consumer;
 
 /**
  * The skins of the players who join. Menus very often show a player's own head or another player's
@@ -34,8 +35,9 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * skin is the player's. With the skins of recent players registered too, those heads show their skins on Bedrock.
  *
  * <p>Only the skin hash and the time it was last seen are kept ({@code player-skins.txt}); the most recent players
- * come first. A new player never starts a build or asks for a restart: the skins go into the next build and Geyser
- * registers them at its next start.
+ * come first. A newly seen skin is reported through {@link #onNew(Consumer)} so that a Geyser with runtime
+ * custom-content refresh support can publish it without restarting; otherwise it goes into the next build and
+ * Geyser registers it at its next start.
  */
 public final class PlayerSkins implements Listener, AutoCloseable {
     /** Skins kept at most (the file stays small; the pack takes the most recent of them). */
@@ -46,6 +48,7 @@ public final class PlayerSkins implements Listener, AutoCloseable {
     private final Map<String, Long> seen = new ConcurrentHashMap<>();
     private final Map<String, String> profiles = new ConcurrentHashMap<>();
     private final AtomicBoolean saving = new AtomicBoolean();
+    private volatile Consumer<List<String>> onNew = added -> { };
 
     private PlayerSkins(Plugin plugin, Path file) {
         this.plugin = plugin;
@@ -58,6 +61,11 @@ public final class PlayerSkins implements Listener, AutoCloseable {
         Bukkit.getPluginManager().registerEvents(skins, plugin);
         for (Player online : Bukkit.getOnlinePlayers()) skins.record(online);
         return skins;
+    }
+
+    /** Called with the skin hashes seen for the first time (new player skins). */
+    public void onNew(Consumer<List<String>> listener) {
+        onNew = listener;
     }
 
     @EventHandler(priority = EventPriority.MONITOR)
@@ -79,13 +87,15 @@ public final class PlayerSkins implements Listener, AutoCloseable {
             String hash = skin == null ? null : HeadTextures.fromUrl(skin.toString());
             if (hash == null) return;
             Long previous = seen.put(hash, System.currentTimeMillis() / 1000);
-            if (previous == null && seen.size() > MAX_KEPT) forgetOldest();
+            boolean newSkin = previous == null;
+            if (newSkin && seen.size() > MAX_KEPT) forgetOldest();
             String name = player.getName();
             if (name.matches("[A-Za-z0-9_]{3,16}")) {
                 putProfile(profiles, "n/" + name.toLowerCase(Locale.ROOT), hash);
             }
             putProfile(profiles, "u/" + player.getUniqueId().toString().replace("-", ""), hash);
             save();
+            if (newSkin) onNew.accept(List.of(hash));
         } catch (RuntimeException | LinkageError unreadable) {
             // A profile without textures (offline mode): nothing to keep.
         }

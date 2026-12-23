@@ -44,6 +44,12 @@ interface Sessions {
         return Optional.empty();
     }
 
+    /** Requests a scoped content refresh when the connected Geyser offers one; falls back to the full refresh. */
+    default Optional<java.util.concurrent.CompletableFuture<Void>> refreshContent(
+            java.util.Set<com.siberanka.twilight.geyser.RuntimeCustomContentRefresh.Scope> scopes) {
+        return refreshContent();
+    }
+
     /** Applies the configured policy to players after a refresh. */
     default int contentRefreshed(String mode) {
         return 0;

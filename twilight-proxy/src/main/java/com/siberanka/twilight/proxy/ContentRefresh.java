@@ -19,9 +19,12 @@ final class ContentRefresh implements AutoCloseable {
 
     private final BiConsumer<Runnable, Long> later;
     private final Supplier<CompletableFuture<Void>> refresh;
+    /** Scoped refresh for a Geyser that can rebuild only the changed catalogs; null uses {@link #refresh}. */
+    private final java.util.function.Function<Set<com.siberanka.twilight.geyser.RuntimeCustomContentRefresh.Scope>, CompletableFuture<Void>> scopedRefresh;
     private final Consumer<Set<String>> onSuccess;
     private final Consumer<Throwable> onFailure;
     private final Map<String, Runnable> waiting = new LinkedHashMap<>();
+    private final Map<String, Set<com.siberanka.twilight.geyser.RuntimeCustomContentRefresh.Scope>> waitingScopes = new LinkedHashMap<>();
     private long timer;
     private Attempt running;
     private boolean closed;
@@ -29,19 +32,33 @@ final class ContentRefresh implements AutoCloseable {
 
     ContentRefresh(BiConsumer<Runnable, Long> later, Supplier<CompletableFuture<Void>> refresh,
                    Consumer<Set<String>> onSuccess, Consumer<Throwable> onFailure) {
+        this(later, refresh, null, onSuccess, onFailure);
+    }
+
+    ContentRefresh(BiConsumer<Runnable, Long> later, Supplier<CompletableFuture<Void>> refresh,
+                   java.util.function.Function<Set<com.siberanka.twilight.geyser.RuntimeCustomContentRefresh.Scope>, CompletableFuture<Void>> scopedRefresh,
+                   Consumer<Set<String>> onSuccess, Consumer<Throwable> onFailure) {
         this.later = later;
         this.refresh = refresh;
+        this.scopedRefresh = scopedRefresh;
         this.onSuccess = onSuccess;
         this.onFailure = onFailure;
     }
 
     /** A change that Geyser must register; {@code restart} is what happens without a refresh. */
     void request(String reason, Runnable restart) {
+        request(reason, restart, Set.of());
+    }
+
+    /** A change with the refresh scopes it needs; an empty set asks for a full refresh. */
+    void request(String reason, Runnable restart,
+                 Set<com.siberanka.twilight.geyser.RuntimeCustomContentRefresh.Scope> scopes) {
         long version;
         boolean hangs;
         synchronized (this) {
             if (closed) return;
             waiting.put(reason, restart);
+            waitingScopes.put(reason, scopes == null ? Set.of() : Set.copyOf(scopes));
             version = ++timer;
             hangs = running != null && running.timedOut;
         }
@@ -52,10 +69,16 @@ final class ContentRefresh implements AutoCloseable {
 
     /** A change made while Geyser is about to read it: part of the running refresh, or false when there is none. */
     boolean joined(String reason, Runnable restart) {
+        return joined(reason, restart, Set.of());
+    }
+
+    boolean joined(String reason, Runnable restart,
+                   Set<com.siberanka.twilight.geyser.RuntimeCustomContentRefresh.Scope> scopes) {
         boolean slow;
         synchronized (this) {
             if (closed || running == null) return false;
             running.changes.put(reason, restart);
+            running.scopes.addAll(scopes == null ? Set.of() : scopes);
             slow = running.timedOut;
         }
         if (slow) restart.run(); // The admins were told already; a success still clears it.
@@ -66,14 +89,20 @@ final class ContentRefresh implements AutoCloseable {
         Attempt attempt;
         synchronized (this) {
             if (closed || running != null || version != timer || waiting.isEmpty()) return;
-            attempt = new Attempt(new LinkedHashMap<>(waiting));
+            java.util.EnumSet<com.siberanka.twilight.geyser.RuntimeCustomContentRefresh.Scope> scopes =
+                    java.util.EnumSet.noneOf(com.siberanka.twilight.geyser.RuntimeCustomContentRefresh.Scope.class);
+            waitingScopes.values().forEach(scopes::addAll);
+            attempt = new Attempt(new LinkedHashMap<>(waiting), scopes);
             waiting.clear();
+            waitingScopes.clear();
             running = attempt;
         }
         later.accept(() -> timeout(attempt), TIMEOUT_MILLIS);
         CompletableFuture<Void> future;
         try {
-            future = refresh.get();
+            boolean scoped = scopedRefresh != null && !attempt.scopes.isEmpty()
+                    && !attempt.scopes.contains(com.siberanka.twilight.geyser.RuntimeCustomContentRefresh.Scope.ALL);
+            future = scoped ? scopedRefresh.apply(Set.copyOf(attempt.scopes)) : refresh.get();
             if (future == null) throw new IllegalStateException("Geyser returned no result");
         } catch (RuntimeException | LinkageError failure) {
             finish(attempt, failure);
@@ -133,10 +162,13 @@ final class ContentRefresh implements AutoCloseable {
 
     private static final class Attempt {
         private final Map<String, Runnable> changes;
+        private final Set<com.siberanka.twilight.geyser.RuntimeCustomContentRefresh.Scope> scopes;
         private volatile boolean timedOut;
 
-        private Attempt(Map<String, Runnable> changes) {
+        private Attempt(Map<String, Runnable> changes, Set<com.siberanka.twilight.geyser.RuntimeCustomContentRefresh.Scope> scopes) {
             this.changes = changes;
+            this.scopes = java.util.concurrent.ConcurrentHashMap.newKeySet();
+            this.scopes.addAll(scopes);
         }
     }
 }

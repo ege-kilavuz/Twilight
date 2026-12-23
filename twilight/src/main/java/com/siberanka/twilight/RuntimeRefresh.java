@@ -47,10 +47,18 @@ final class RuntimeRefresh {
      * @return whether Geyser published the content in time
      */
     boolean run(Runnable late) throws InterruptedException {
+        return run(late, java.util.Set.of());
+    }
+
+    /**
+     * Like {@link #run(Runnable)}, rebuilding only {@code scopes} when the running Geyser offers a scoped refresh.
+     */
+    boolean run(Runnable late, java.util.Set<com.siberanka.twilight.geyser.RuntimeCustomContentRefresh.Scope> scopes)
+            throws InterruptedException {
         if (closed) return false;
         AtomicBoolean decided = new AtomicBoolean();
         count(1);
-        CompletableFuture<Void> done = content.refresh().whenComplete((ignored, failure) -> {
+        CompletableFuture<Void> done = content.refresh(scopes).whenComplete((ignored, failure) -> {
             count(-1);
             if (failure == null) {
                 last = "ok";

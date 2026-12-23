@@ -588,6 +588,20 @@ class ProxyGeyserTest {
         assertThrows(IllegalArgumentException.class, () -> ProxyConfig.parse("packs:\n  default: auto\nitem-mappings:\n  runtime-refresh-players: always\n"));
     }
 
+    @Test
+    void changeReasonsMapToScopedRefreshCatalogs() {
+        assertEquals(java.util.Set.of(com.siberanka.twilight.geyser.RuntimeCustomContentRefresh.Scope.ITEMS),
+                ProxyCore.scopesFor("items"));
+        assertEquals(java.util.Set.of(com.siberanka.twilight.geyser.RuntimeCustomContentRefresh.Scope.ENTITIES),
+                ProxyCore.scopesFor("models"));
+        assertEquals(java.util.Set.of(
+                        com.siberanka.twilight.geyser.RuntimeCustomContentRefresh.Scope.BLOCKS,
+                        com.siberanka.twilight.geyser.RuntimeCustomContentRefresh.Scope.SKULLS),
+                ProxyCore.scopesFor("blocks"));
+        assertEquals(java.util.Set.of(com.siberanka.twilight.geyser.RuntimeCustomContentRefresh.Scope.ALL),
+                ProxyCore.scopesFor("stale files"));
+    }
+
     private static Path backend(Path folder, int port, boolean twilight) throws IOException {
         Files.createDirectories(folder.resolve("logs"));
         Files.writeString(folder.resolve("server.properties"), "motd=test\nserver-port=" + port + "\n");
