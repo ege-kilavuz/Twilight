@@ -889,6 +889,19 @@ trident projectiles, on a server and on twilight-proxy (`item-mappings.runtime-r
 - On a proxy, several changes within a few seconds use one refresh.
 - `/twilight diagnose` and `/twilightproxy diagnose` show `Runtime content refresh`: not offered, off, ready, running or the last result.
 
+On this fork:
+- **Scoped refresh:** when the running Geyser offers `refreshCustomContent(Set<CustomContentScope>)`, Twilight rebuilds only
+  the catalogs a deployment changed (resource packs, skulls, blocks, items, entity definitions/properties) and reuses the rest
+  of the active generation, so a texture-only or entity-only change does not rebuild item mappings or pack snapshots.
+- **Stale-session reporting:** connected sessions keep the generation they joined with; when the running Geyser offers
+  `customContentStale(GeyserConnection)`, `runtime-refresh-players` only notifies or reconnects sessions that still use an
+  older generation (unchanged content produces no notice).
+- **Native mob skins and custom trident projectiles on a proxy:** the backend selects the mob skin variant/biome/tag and the
+  trident actor from the pack and sends the state to twilight-proxy over the signed `ENTITY_STATE` channel; the proxy
+  registers the properties/actors with its Geyser and applies the state to the sessions on that backend.
+- **Dynamic player heads:** a skin of a player who joins for the first time schedules a debounced build, so the head can show
+  up in the next pack and refresh without waiting for another content change.
+
 A Geyser with this method is not an official Geyser build; Twilight does not ship or recommend one.
 
 <a id="entity-models-experimental"></a>
@@ -2393,6 +2406,18 @@ dağıtımdan sonra onu kendiliğinden kullanır; sunucuda da twilight-proxy'de 
 - Proxy'de birkaç saniye içindeki değişiklikler tek yenileme kullanır.
 - `/twilight diagnose` ve `/twilightproxy diagnose`, `Runtime content refresh` satırını gösterir: sunulmuyor, kapalı, hazır, sürüyor
   veya son sonuç.
+
+Bu çatalda:
+- **Kapsamlı yenileme:** çalışan Geyser `refreshCustomContent(Set<CustomContentScope>)` sunuyorsa Twilight yalnızca dağıtımın
+  değiştirdiği katalogları (kaynak paketleri, kafalar, bloklar, eşyalar, varlık tanımları/özellikleri) yeniden kurar, aktif
+  neslin geri kalanını yeniden kullanır; yalnız doku veya yalnız varlık değişikliği eşya eşlemelerini ya da paket anlık
+  görüntülerini yeniden kurmaz.
+- **Eski oturum bildirimi:** bagli oturumlar katildiklari nesli korur; calisan Geyser `customContentStale(GeyserConnection)` sunuyorsa `runtime-refresh-players` yalnizca hala eski nesli kullanan oturumlari bildirir veya yeniden baglar (degismeyen icerik bildirim uretmez).
+- **Proxy'de yerel mob görünümleri ve özel trident mermileri:** arka uç, paketten mob görünüm varyantı/biyom/etiketi ve
+  trident aktörünü seçip durumu imzalı `ENTITY_STATE` kanalıyla twilight-proxy'ye gönderir; proxy özellikleri/aktörleri
+  kendi Geyser'ına kaydeder ve durumu o arka uçtaki oturumlara uygular.
+- **Dinamik oyuncu kafaları:** ilk kez katılan oyuncunun skini gecikmeli bir derleme planlar; kafa başka bir içerik
+  değişikliği beklenmeden sonraki pakette çıkıp yenilenebilir.
 
 Bu yöntemi içeren bir Geyser resmî bir Geyser derlemesi değildir; Twilight böyle bir derleme dağıtmaz veya önermez.
 

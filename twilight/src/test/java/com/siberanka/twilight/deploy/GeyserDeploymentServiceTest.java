@@ -188,6 +188,78 @@ class GeyserDeploymentServiceTest {
         assertTrue(service.deploy(output.getParent()).restartRequired(), "Geyser registers items only when it starts");
     }
 
+    @Test
+    void classifiesDeploymentChangesIntoRefreshScopes() throws Exception {
+        Path geyser = Files.createDirectories(root.resolve("geyser"));
+        Files.createDirectories(geyser.resolve("packs"));
+        Files.createDirectories(geyser.resolve("custom_mappings"));
+        Path pack = geyser.resolve("packs/twilight.zip");
+        Path mapping = geyser.resolve("custom_mappings/twilight_item_mappings.json");
+        writeEntries(pack, java.util.Map.of("textures/a.png", "a",
+                "twilight/geyser_blocks.json", "blocks-1",
+                "twilight/player_heads.json", "heads-1",
+                "twilight/entity-models.json", "models-1",
+                "twilight/mob_skins.json", "skins-1"));
+        Files.writeString(mapping, "mapping-1");
+
+        var state = GeyserDeploymentService.state(geyser);
+        assertEquals(java.util.Set.of(), GeyserDeploymentService.changedScopes(state, GeyserDeploymentService.state(geyser)),
+                "unchanged content needs no refresh");
+
+        writeEntries(pack, java.util.Map.of("textures/a.png", "changed",
+                "twilight/geyser_blocks.json", "blocks-1",
+                "twilight/player_heads.json", "heads-1",
+                "twilight/entity-models.json", "models-1",
+                "twilight/mob_skins.json", "skins-1"));
+        var afterTexture = GeyserDeploymentService.state(geyser);
+        assertEquals(java.util.Set.of(com.siberanka.twilight.geyser.RuntimeCustomContentRefresh.Scope.RESOURCE_PACKS),
+                GeyserDeploymentService.changedScopes(state, afterTexture),
+                "a texture-only change only needs the resource packs");
+
+        writeEntries(pack, java.util.Map.of("textures/a.png", "changed",
+                "twilight/geyser_blocks.json", "blocks-1",
+                "twilight/player_heads.json", "heads-2",
+                "twilight/entity-models.json", "models-1",
+                "twilight/mob_skins.json", "skins-1"));
+        var afterHeads = GeyserDeploymentService.state(geyser);
+        assertEquals(java.util.Set.of(com.siberanka.twilight.geyser.RuntimeCustomContentRefresh.Scope.SKULLS),
+                GeyserDeploymentService.changedScopes(afterTexture, afterHeads),
+                "new player heads are a skull change");
+
+        writeEntries(pack, java.util.Map.of("textures/a.png", "changed",
+                "twilight/geyser_blocks.json", "blocks-2",
+                "twilight/player_heads.json", "heads-2",
+                "twilight/entity-models.json", "models-2",
+                "twilight/mob_skins.json", "skins-2"));
+        var afterBlocks = GeyserDeploymentService.state(geyser);
+        assertEquals(java.util.Set.of(
+                        com.siberanka.twilight.geyser.RuntimeCustomContentRefresh.Scope.BLOCKS,
+                        com.siberanka.twilight.geyser.RuntimeCustomContentRefresh.Scope.ENTITIES),
+                GeyserDeploymentService.changedScopes(afterHeads, afterBlocks),
+                "blocks and entity catalogs are separate scopes");
+
+        Files.writeString(mapping, "mapping-2");
+        var afterItems = GeyserDeploymentService.state(geyser);
+        assertEquals(java.util.Set.of(com.siberanka.twilight.geyser.RuntimeCustomContentRefresh.Scope.ITEMS),
+                GeyserDeploymentService.changedScopes(afterBlocks, afterItems),
+                "new item mappings are the items scope");
+
+        Files.writeString(pack, "not a zip");
+        assertEquals(java.util.Set.of(com.siberanka.twilight.geyser.RuntimeCustomContentRefresh.Scope.ALL),
+                GeyserDeploymentService.changedScopes(afterItems, GeyserDeploymentService.state(geyser)),
+                "an unreadable pack falls back to a full refresh");
+    }
+
+    private static void writeEntries(Path path, java.util.Map<String, String> entries) throws Exception {
+        try (ZipOutputStream zip = new ZipOutputStream(Files.newOutputStream(path))) {
+            for (var entry : entries.entrySet()) {
+                zip.putNextEntry(new ZipEntry(entry.getKey()));
+                zip.write(entry.getValue().getBytes(StandardCharsets.UTF_8));
+                zip.closeEntry();
+            }
+        }
+    }
+
     private static void writePack(Path path, String texture) throws Exception {
         writePack(path, texture, null);
     }

@@ -49,7 +49,9 @@ public final class PackChannel {
     public static final byte VIEWERS = 8;
     /** Proxy to backend: chat atlas sprites the proxy laid out for players on that server. */
     public static final byte SPRITES = 9;
-    /** Largest body of a {@link #MODEL_STATE} message, ids per {@link #MODEL_READY}, players per {@link #VIEWERS}. */
+    /** Backend to proxy: entity property and trident projectile state for proxy Geyser sessions (see {@code EntityWire}). */
+    public static final byte ENTITY_STATE = 10;
+    /** Largest body of a {@link #MODEL_STATE} or {@link #ENTITY_STATE} message, ids per {@link #MODEL_READY}, players per {@link #VIEWERS}. */
     public static final int MAX_MODEL_BODY = 28_000, MAX_READY_IDS = 200, MAX_READY_ID = 64, MAX_VIEWERS = 256;
     /** Keys per {@link #DISPLAYED} message and the longest key. */
     public static final int MAX_DISPLAYED = 64;
@@ -132,6 +134,9 @@ public final class PackChannel {
     /** Entity model state from a backend: the body is decoded by {@code ModelWire}. */
     public record ModelState(long time, byte[] body) {}
 
+    /** Entity property and trident state from a backend: the body is decoded by {@code EntityWire}. */
+    public record EntityState(long time, byte[] body) {}
+
     /** The model ids the proxy's Geyser has definitions for; {@code reset} starts a new list. */
     public record ModelReady(long time, boolean reset, List<String> ids) {}
 
@@ -205,6 +210,15 @@ public final class PackChannel {
     public static byte[] modelState(Key key, long time, byte[] body) {
         if (body == null || body.length == 0 || body.length > MAX_MODEL_BODY) throw new IllegalArgumentException("body size");
         return sign(key, MODEL_STATE, out -> {
+            out.writeLong(time);
+            out.writeShort(body.length);
+            out.write(body);
+        });
+    }
+
+    public static byte[] entityState(Key key, long time, byte[] body) {
+        if (body == null || body.length == 0 || body.length > MAX_MODEL_BODY) throw new IllegalArgumentException("body size");
+        return sign(key, ENTITY_STATE, out -> {
             out.writeLong(time);
             out.writeShort(body.length);
             out.write(body);
@@ -338,6 +352,15 @@ public final class PackChannel {
                     byte[] content = new byte[length];
                     in.get(content);
                     yield fresh(time, now) ? new ModelState(time, content) : null;
+                }
+                case ENTITY_STATE -> {
+                    if (in.remaining() < 8 + 2) yield null;
+                    long time = in.getLong();
+                    int length = Short.toUnsignedInt(in.getShort());
+                    if (length == 0 || length > MAX_MODEL_BODY || in.remaining() != length) yield null;
+                    byte[] content = new byte[length];
+                    in.get(content);
+                    yield fresh(time, now) ? new EntityState(time, content) : null;
                 }
                 case MODEL_READY -> {
                     if (in.remaining() < 8 + 1 + 2) yield null;

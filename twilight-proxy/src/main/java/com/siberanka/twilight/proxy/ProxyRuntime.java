@@ -50,6 +50,7 @@ final class ProxyRuntime implements AutoCloseable {
     private volatile GeyserRiderNames riderNames;
     private volatile GeyserCustomRiptide customRiptide;
     private volatile GeyserWornElytra wornElytra;
+    private volatile com.siberanka.twilight.geyser.ProxyEntityStateBridge entityState;
     private volatile SessionDisplays sessionDisplays;
     private final DisplaySightings sightings = new DisplaySightings();
     private final SpriteSightings spriteSightings = new SpriteSightings();
@@ -200,6 +201,16 @@ final class ProxyRuntime implements AutoCloseable {
         } catch (RuntimeException | LinkageError failure) {
             platform.warn("Custom elytras stay vanilla for Bedrock viewers on this Geyser build.", failure);
         }
+        try {
+            runtime.entityState = com.siberanka.twilight.geyser.ProxyEntityStateBridge.create(owner, packs,
+                    session -> {
+                        java.util.UUID player = session.javaUuid();
+                        return player == null ? null : platform.currentServer(player)
+                                .map(server -> server.toLowerCase(java.util.Locale.ROOT)).orElse(null);
+                    }, logger);
+        } catch (RuntimeException | LinkageError failure) {
+            platform.warn("Native mob skins and custom trident projectiles are unavailable on this Geyser build.", failure);
+        }
         return runtime;
     }
 
@@ -254,6 +265,8 @@ final class ProxyRuntime implements AutoCloseable {
         layers.add(layer("player head skins", skulls != null, "custom skulls", "off (bedrock.player-heads) or unavailable"));
         layers.add(layer("rider name rule", riderNames != null, "ridden mobs show no name", "unavailable for this Geyser build"));
         layers.add(layer("custom trident riptide", customRiptide != null, "custom tridents launch Bedrock players like Java", "unavailable for this Geyser build"));
+        layers.add(layer("native mob skins and custom tridents", entityState != null,
+                entityState == null ? "" : entityState.describe(), "unavailable for this Geyser build"));
         layers.add(layer("custom elytras on other players", wornElytra != null, "Java elytra models", "unavailable for this Geyser build"));
         layers.add(layer("Bedrock network layer", network != null, "held-back updates, per-connection limits", "off (bedrock-network.enabled) or unavailable"));
         return layers;
@@ -273,6 +286,14 @@ final class ProxyRuntime implements AutoCloseable {
     boolean showsItemDisplays() {
         GeyserDisplayBridge bridge = displays;
         return bridge != null && bridge.registered();
+    }
+
+    /** Applies an entity state message from a backend server to the proxy's Geyser sessions. */
+    void onEntityState(String server, byte[] body) {
+        var bridge = entityState;
+        if (bridge != null && server != null) {
+            bridge.onState(server.toLowerCase(java.util.Locale.ROOT), body);
+        }
     }
 
     /** Items seen in displays without a model, to report to their servers. */
@@ -350,7 +371,7 @@ final class ProxyRuntime implements AutoCloseable {
             if (text != null) text.onSprites(null);
         } catch (RuntimeException ignored) {
         }
-        for (AutoCloseable part : new AutoCloseable[]{network, tabNames, itemText, text, language, guard, blocks, skulls, displays, riderNames, customRiptide, wornElytra, models}) {
+        for (AutoCloseable part : new AutoCloseable[]{network, tabNames, itemText, text, language, guard, blocks, skulls, displays, riderNames, customRiptide, entityState, wornElytra, models}) {
             if (part == null) continue;
             try {
                 part.close();

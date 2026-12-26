@@ -30,6 +30,7 @@ import java.util.Properties;
 import java.util.UUID;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.regex.Pattern;
+import java.util.zip.ZipEntry;
 import java.util.zip.ZipFile;
 
 public final class GeyserDeploymentService {
@@ -71,6 +72,7 @@ public final class GeyserDeploymentService {
             }
             if (artifacts.isEmpty()) throw new IOException("No validated Twilight artifacts were found in " + outputDirectory);
 
+            DeploymentState before = state(geyser);
             Properties previous = loadManifest();
             Path snapshot = snapshot(geyser, previous);
             Path staging = geyser.resolve(".twilight-staging-" + UUID.randomUUID()).normalize();
@@ -90,12 +92,18 @@ public final class GeyserDeploymentService {
                 var retired = com.siberanka.twilight.geyser.StaleFiles.retire(geyser, geyser.resolve("packs"), keep,
                         dataDirectory.resolve("retired"));
                 boolean restart = !retired.isEmpty() || mappingsChanged(geyser);
+                Set<com.siberanka.twilight.geyser.RuntimeCustomContentRefresh.Scope> scopes =
+                        changedScopes(before, state(geyser));
+                if (!retired.isEmpty()) {
+                    scopes = Set.of(com.siberanka.twilight.geyser.RuntimeCustomContentRefresh.Scope.ALL);
+                }
                 return new DeploymentResult(true, geyser, snapshot, List.copyOf(artifacts.keySet()),
                         "Deployed " + artifacts.size() + " Twilight files; retained " + config.backupsToKeep() + " Geyser snapshots."
                                 + (retired.isEmpty() ? "" : " Moved " + retired.size() + " stale Twilight file(s) out of Geyser to "
                                 + dataDirectory.relativize(retired.getFirst().to().getParent().getParent()) + ": "
                                 + String.join(", ", retired.stream().map(com.siberanka.twilight.geyser.StaleFiles.Retired::file).toList()) + ".")
-                                + (restart ? " Restart the server to activate changed " + registered() + "; geyser reload is insufficient." : ""), restart);
+                                + (restart ? " Restart the server to activate changed " + registered() + "; geyser reload is insufficient." : ""),
+                        restart, scopes);
             } catch (Exception failure) {
                 if (publicationStarted) {
                     for (String relative : artifacts.keySet()) Files.deleteIfExists(resolveTarget(geyser, relative));
@@ -147,6 +155,7 @@ public final class GeyserDeploymentService {
             }
             Path geyser = resolveGeyserDirectory();
             captureStartupMappings(geyser);
+            DeploymentState before = state(geyser);
             Path selected = snapshots.get(index - 1);
             restoreSnapshot(geyser, selected);
             Properties restored = readProperties(selected.resolve("deployment.properties"));
@@ -154,7 +163,8 @@ public final class GeyserDeploymentService {
             boolean restart = mappingsChanged(geyser);
             return new DeploymentResult(true, geyser, selected, restored.stringPropertyNames().stream().sorted().toList(),
                     "Restored Geyser snapshot " + selected.getFileName()
-                            + (restart ? "; restart the server to activate changed " + registered() + "." : ""), restart);
+                            + (restart ? "; restart the server to activate changed " + registered() + "." : ""),
+                    restart, changedScopes(before, state(geyser)));
         } finally {
             lock.unlock();
         }
@@ -226,6 +236,91 @@ public final class GeyserDeploymentService {
     }
 
     private static final String DISPLAY_INDEX_KEY = "packs/twilight.zip!twilight/display-index-v3.json";
+
+    /** Pack entries that drive Geyser's startup registrations, and the runtime refresh scope each one needs. */
+    private static final Map<String, com.siberanka.twilight.geyser.RuntimeCustomContentRefresh.Scope> CATALOG_SCOPES = Map.of(
+            "twilight/geyser_blocks.json", com.siberanka.twilight.geyser.RuntimeCustomContentRefresh.Scope.BLOCKS,
+            "twilight/player_heads.json", com.siberanka.twilight.geyser.RuntimeCustomContentRefresh.Scope.SKULLS,
+            "twilight/player_skins.json", com.siberanka.twilight.geyser.RuntimeCustomContentRefresh.Scope.SKULLS,
+            "twilight/entity-models.json", com.siberanka.twilight.geyser.RuntimeCustomContentRefresh.Scope.ENTITIES,
+            "twilight/mob_skins.json", com.siberanka.twilight.geyser.RuntimeCustomContentRefresh.Scope.ENTITIES,
+            "twilight/trident-projectiles.json", com.siberanka.twilight.geyser.RuntimeCustomContentRefresh.Scope.ENTITIES);
+
+    /**
+     * A fingerprint of the files that drive Geyser's custom content: the item mappings file, the
+     * catalog entries inside the deployed pack, and a hash of every other pack entry (textures, sounds,
+     * models, fonts, language files, display index, manifest). Used to tell which refresh scopes a
+     * deployment actually changed.
+     */
+    record DeploymentState(String mappings, Map<String, String> catalogs, String otherEntries, boolean readable) {}
+
+    static DeploymentState state(Path geyser) {
+        String mappings = "";
+        Path mappingFile = geyser.resolve("custom_mappings/twilight_item_mappings.json");
+        if (Files.isRegularFile(mappingFile)) {
+            try {
+                mappings = sha256(mappingFile);
+            } catch (IOException unreadable) {
+                return new DeploymentState("", Map.of(), "", false);
+            }
+        }
+        Path pack = geyser.resolve("packs/twilight.zip");
+        if (!Files.isRegularFile(pack)) return new DeploymentState(mappings, Map.of(), "", true);
+        Map<String, String> catalogs = new LinkedHashMap<>();
+        try (ZipFile zip = new ZipFile(pack.toFile())) {
+            MessageDigest rest = MessageDigest.getInstance("SHA-256");
+            var entries = zip.stream().filter(entry -> !entry.isDirectory())
+                    .sorted(Comparator.comparing(ZipEntry::getName)).toList();
+            for (ZipEntry entry : entries) {
+                MessageDigest digest = MessageDigest.getInstance("SHA-256");
+                try (InputStream input = zip.getInputStream(entry)) {
+                    byte[] buffer = new byte[8192];
+                    int read;
+                    while ((read = input.read(buffer)) > 0) digest.update(buffer, 0, read);
+                }
+                String hash = HexFormat.of().formatHex(digest.digest());
+                if (CATALOG_SCOPES.containsKey(entry.getName())) {
+                    catalogs.put(entry.getName(), hash);
+                } else {
+                    rest.update(entry.getName().getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                    rest.update((byte) 0);
+                    rest.update(hash.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                }
+            }
+            return new DeploymentState(mappings, Map.copyOf(catalogs),
+                    HexFormat.of().formatHex(rest.digest()), true);
+        } catch (IOException | java.security.NoSuchAlgorithmException | RuntimeException unreadable) {
+            return new DeploymentState(mappings, Map.of(), "", false);
+        }
+    }
+
+    /**
+     * The refresh scopes needed to publish the difference between two deployment states. An empty set
+     * means the deployed custom content is unchanged. An unreadable pack or mapping file falls back to
+     * everything so a partial refresh never misses content.
+     */
+    static Set<com.siberanka.twilight.geyser.RuntimeCustomContentRefresh.Scope> changedScopes(
+            DeploymentState before, DeploymentState after) {
+        if (before == null || after == null || !before.readable() || !after.readable()) {
+            return Set.of(com.siberanka.twilight.geyser.RuntimeCustomContentRefresh.Scope.ALL);
+        }
+        java.util.EnumSet<com.siberanka.twilight.geyser.RuntimeCustomContentRefresh.Scope> scopes =
+                java.util.EnumSet.noneOf(com.siberanka.twilight.geyser.RuntimeCustomContentRefresh.Scope.class);
+        if (!before.mappings().equals(after.mappings())) {
+            scopes.add(com.siberanka.twilight.geyser.RuntimeCustomContentRefresh.Scope.ITEMS);
+        }
+        if (!before.otherEntries().equals(after.otherEntries())) {
+            scopes.add(com.siberanka.twilight.geyser.RuntimeCustomContentRefresh.Scope.RESOURCE_PACKS);
+        }
+        for (var entry : CATALOG_SCOPES.entrySet()) {
+            String old = before.catalogs().get(entry.getKey());
+            String now = after.catalogs().get(entry.getKey());
+            if (!java.util.Objects.equals(old, now)) {
+                scopes.add(entry.getValue());
+            }
+        }
+        return Set.copyOf(scopes);
+    }
 
     private void captureStartupMappings(Path geyser) throws IOException {
         if (!startupMappings.containsKey(geyser)) startupMappings.put(geyser, mappingHashes(geyser));

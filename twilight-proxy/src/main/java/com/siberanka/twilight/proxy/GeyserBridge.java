@@ -157,6 +157,12 @@ final class GeyserBridge implements Sessions {
     }
 
     @Override
+    public Optional<java.util.concurrent.CompletableFuture<Void>> refreshContent(
+            java.util.Set<com.siberanka.twilight.geyser.RuntimeCustomContentRefresh.Scope> scopes) {
+        return content == null ? Optional.empty() : Optional.of(content.refresh(scopes));
+    }
+
+    @Override
     public int contentRefreshed(String mode) {
         return refreshNotice.apply(com.siberanka.twilight.geyser.RefreshNotice.Mode.of(mode), GeyserApi.api().onlineConnections());
     }

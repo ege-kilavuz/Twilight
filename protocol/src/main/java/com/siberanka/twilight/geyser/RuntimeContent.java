@@ -6,10 +6,12 @@ import org.geysermc.geyser.api.GeyserApi;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 import java.util.List;
+import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.TimeUnit;
+import java.util.function.Function;
 import java.util.function.Supplier;
 import java.util.logging.Level;
 import java.util.logging.Logger;
@@ -35,13 +37,21 @@ public final class RuntimeContent {
     static final String METHOD = "refreshCustomContent";
 
     private final Supplier<? extends CompletableFuture<?>> call;
+    /** A Geyser that offers a scoped refresh can rebuild only the changed catalogs; null on a basic implementation. */
+    private final Function<Set<RuntimeCustomContentRefresh.Scope>, CompletableFuture<?>> scopedCall;
     private final Logger logger;
     private final List<Part> parts = new CopyOnWriteArrayList<>();
     private CompletableFuture<Void> last = CompletableFuture.completedFuture(null);
 
     /** @param call asks Geyser for a refresh; the future completes when the content is published */
     public RuntimeContent(Supplier<? extends CompletableFuture<?>> call, Logger logger) {
+        this(call, null, logger);
+    }
+
+    public RuntimeContent(Supplier<? extends CompletableFuture<?>> call,
+                          Function<Set<RuntimeCustomContentRefresh.Scope>, CompletableFuture<?>> scopedCall, Logger logger) {
         this.call = call;
+        this.scopedCall = scopedCall;
         this.logger = logger;
     }
 
@@ -49,8 +59,24 @@ public final class RuntimeContent {
     public static RuntimeContent find(Logger logger) {
         try {
             Method method = method(GeyserApi.class);
-            return method == null ? null : new RuntimeContent(() -> settled(invoke(method, GeyserApi.api())), logger);
+            if (method == null) return null;
+            Method scoped = scopedMethod(GeyserApi.class);
+            Function<Set<RuntimeCustomContentRefresh.Scope>, CompletableFuture<?>> scopedCall = scoped == null ? null
+                    : scopes -> RuntimeCustomContentRefresh.request(GeyserApi.api(), scopes)
+                            .map(RuntimeContent::settled)
+                            .orElseGet(() -> CompletableFuture.failedFuture(new IllegalStateException("Geyser is not running")));
+            return new RuntimeContent(() -> settled(invoke(method, GeyserApi.api())), scopedCall, logger);
         } catch (LinkageError | RuntimeException unavailable) {
+            return null;
+        }
+    }
+
+    /** The scoped refresh method ({@code refreshCustomContent(Set)}), or null on a basic implementation. */
+    static Method scopedMethod(Class<?> api) {
+        try {
+            Method method = api.getMethod(METHOD, Set.class);
+            return CompletableFuture.class.isAssignableFrom(method.getReturnType()) ? method : null;
+        } catch (NoSuchMethodException absent) {
             return null;
         }
     }
@@ -99,7 +125,16 @@ public final class RuntimeContent {
      * candidates of two refreshes. The result completes after every part switched; it fails when Geyser kept the old content.
      */
     public synchronized CompletableFuture<Void> refresh() {
-        CompletableFuture<Void> next = last.handle((done, failed) -> null).thenCompose(ignored -> request()).handle((done, failed) -> {
+        return refresh(Set.of());
+    }
+
+    /**
+     * Like {@link #refresh()}, but when the Geyser offers a scoped refresh only the changed {@code scopes} are
+     * rebuilt. An empty set (or {@link RuntimeCustomContentRefresh.Scope#ALL}) asks for all content.
+     */
+    public synchronized CompletableFuture<Void> refresh(Set<RuntimeCustomContentRefresh.Scope> scopes) {
+        Set<RuntimeCustomContentRefresh.Scope> requested = scopes == null ? Set.of() : Set.copyOf(scopes);
+        CompletableFuture<Void> next = last.handle((done, failed) -> null).thenCompose(ignored -> request(requested)).handle((done, failed) -> {
             for (Part part : parts) {
                 try {
                     if (failed == null) part.commit();
@@ -116,9 +151,14 @@ public final class RuntimeContent {
         return next.copy();
     }
 
-    private CompletableFuture<?> request() {
+    private CompletableFuture<?> request(Set<RuntimeCustomContentRefresh.Scope> scopes) {
         try {
-            CompletableFuture<?> result = call.get();
+            CompletableFuture<?> result;
+            if (scopedCall != null && !scopes.isEmpty() && !scopes.contains(RuntimeCustomContentRefresh.Scope.ALL)) {
+                result = scopedCall.apply(scopes);
+            } else {
+                result = call.get();
+            }
             return result == null ? CompletableFuture.failedFuture(new IllegalStateException("Geyser returned no result")) : result;
         } catch (RuntimeException | LinkageError failure) {
             return CompletableFuture.failedFuture(failure);
